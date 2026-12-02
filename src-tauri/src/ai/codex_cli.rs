@@ -257,6 +257,7 @@ async fn read_model_catalog(
                         .filter(|name| !name.is_empty())
                         .unwrap_or_else(|| entry.model.clone()),
                     id: entry.model,
+                    pricing: None,
                 });
             }
         }
@@ -550,6 +551,10 @@ mod tests {
                 println!(r#"{{"type":"error","message":"usage_limit_reached"}}"#);
                 std::process::exit(1);
             }
+            Ok("early-quota") => {
+                eprintln!("Free usage limit reached");
+                std::thread::sleep(STATUS_TIMEOUT);
+            }
             Ok("hang") => {
                 let marker = PathBuf::from(env::var_os("RPGTL_CODEX_TEST_MARKER").unwrap());
                 fs::write(&marker, "started").unwrap();
@@ -597,6 +602,22 @@ mod tests {
             assert!(failure.stops_queue());
         }
         assert!(!Failure::InvalidResponse.stops_queue());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_diagnostic_stops_the_child_without_waiting_for_its_retries() {
+        let result = cli::run_with_diagnostics(
+            &mut fake_process("early-quota"),
+            "",
+            STATUS_TIMEOUT,
+            None,
+            |line| {
+                line.contains("Free usage limit reached")
+                    .then_some(Failure::Quota)
+            },
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), Failure::Quota);
     }
 
     #[tokio::test]

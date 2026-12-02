@@ -164,6 +164,7 @@ export type ProviderKind =
   | "ollama"
   | "codex-cli"
   | "agy-cli"
+  | "opencode-cli"
   | "anthropic"
   | "gemini";
 
@@ -190,6 +191,7 @@ export interface CliStatus {
 export interface CliModel {
   id: string;
   displayName: string;
+  pricing?: "free" | "paid" | "unverified";
 }
 
 export interface TranslateScope {
@@ -354,6 +356,8 @@ export const api = {
   codexCliModels: () => invoke<CliModel[]>("codex_cli_models"),
   agyCliStatus: () => invoke<CliStatus>("agy_cli_status"),
   agyCliModels: () => invoke<CliModel[]>("agy_cli_models"),
+  opencodeCliVersion: () => invoke<string>("opencode_cli_version"),
+  opencodeCliModels: (refresh: boolean) => invoke<CliModel[]>("opencode_cli_models", { refresh }),
   listModels: (config: ProviderConfig) =>
     invoke<string[]>("list_models", { config }),
 

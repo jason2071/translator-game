@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     time,
 };
@@ -91,11 +91,26 @@ impl std::fmt::Display for AgyFailure {
 
 impl std::error::Error for AgyFailure {}
 
+#[derive(Debug)]
+pub(super) struct OpenCodeFailure(pub Failure);
+
+impl std::fmt::Display for OpenCodeFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.0 == Failure::Setup {
+            return f.write_str("OpenCode CLI could not start with restricted permissions. Check that OpenCode v1 is installed.");
+        }
+        self.0.format_for(f, "OpenCode CLI", "opencode auth login")
+    }
+}
+
+impl std::error::Error for OpenCodeFailure {}
+
 pub fn queue_failure(error: &anyhow::Error) -> Option<Failure> {
     error
         .downcast_ref::<Failure>()
         .copied()
         .or_else(|| error.downcast_ref::<AgyFailure>().map(|error| error.0))
+        .or_else(|| error.downcast_ref::<OpenCodeFailure>().map(|error| error.0))
         .filter(Failure::stops_queue)
 }
 
@@ -134,6 +149,16 @@ pub struct CliStatus {
 pub struct CliModel {
     pub(super) id: String,
     pub(super) display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) pricing: Option<ModelPricing>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum ModelPricing {
+    Free,
+    Paid,
+    Unverified,
 }
 
 pub(super) fn align(output: &str, len: usize) -> std::result::Result<Vec<String>, Failure> {
@@ -179,6 +204,16 @@ pub(super) async fn run(
     timeout: Duration,
     cancel: Option<&AtomicBool>,
 ) -> std::result::Result<Output, Failure> {
+    run_with_diagnostics(command, input, timeout, cancel, |_| None).await
+}
+
+pub(super) async fn run_with_diagnostics(
+    command: &mut Command,
+    input: &str,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+    terminal_error: fn(&str) -> Option<Failure>,
+) -> std::result::Result<Output, Failure> {
     if cancel.is_some_and(|cancel| cancel.load(Ordering::SeqCst)) {
         return Err(Failure::Cancelled);
     }
@@ -191,20 +226,38 @@ pub(super) async fn run(
         .map_err(|_| Failure::Setup)?;
     let mut stdin = child.stdin.take().ok_or(Failure::Setup)?;
     let mut stdout = child.stdout.take().ok_or(Failure::Setup)?;
-    let mut stderr = child.stderr.take().ok_or(Failure::Setup)?;
+    let stderr = child.stderr.take().ok_or(Failure::Setup)?;
     let exchange = async {
-        let send = async move { stdin.write_all(input.as_bytes()).await };
+        let send = async move { Ok(stdin.write_all(input.as_bytes()).await) };
         let mut out = Vec::new();
-        let mut err = Vec::new();
-        let (status, written, out_read, err_read) = tokio::join!(
-            child.wait(),
+        let mut stderr = BufReader::new(stderr);
+        let read_errors = async {
+            let mut diagnostics = Vec::new();
+            let mut line = Vec::new();
+            while stderr
+                .read_until(b'\n', &mut line)
+                .await
+                .map_err(|_| Failure::Process)?
+                > 0
+            {
+                if let Some(failure) = terminal_error(&String::from_utf8_lossy(&line)) {
+                    return Err(failure);
+                }
+                diagnostics.append(&mut line);
+            }
+            Ok(diagnostics)
+        };
+        let (status, written, _, err) = tokio::try_join!(
+            async { child.wait().await.map_err(|_| Failure::Process) },
             send,
-            stdout.read_to_end(&mut out),
-            stderr.read_to_end(&mut err),
-        );
-        let status = status.map_err(|_| Failure::Process)?;
-        out_read.map_err(|_| Failure::Process)?;
-        err_read.map_err(|_| Failure::Process)?;
+            async {
+                stdout
+                    .read_to_end(&mut out)
+                    .await
+                    .map_err(|_| Failure::Process)
+            },
+            read_errors,
+        )?;
         if status.success() {
             written.map_err(|_| Failure::Process)?;
         }
@@ -219,7 +272,7 @@ pub(super) async fn run(
         _ = wait_for_cancel(cancel) => Err(Failure::Cancelled),
         result = time::timeout(timeout, exchange) => result.unwrap_or(Err(Failure::Timeout)),
     };
-    if matches!(result, Err(Failure::Cancelled | Failure::Timeout)) {
+    if result.is_err() {
         // Do not return while the provider process can still complete the turn.
         let _ = child.kill().await;
     }

@@ -606,7 +606,7 @@ fn strip_reasoning(text: &str) -> String {
     s
 }
 
-fn strip_fences(text: &str) -> String {
+pub(super) fn strip_fences(text: &str) -> String {
     let t = text.trim();
     if let Some(rest) = t.strip_prefix("```") {
         // drop an optional language tag on the first line, and the trailing fence

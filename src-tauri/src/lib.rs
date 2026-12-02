@@ -1973,6 +1973,18 @@ async fn agy_cli_models() -> Result<Vec<ai::cli::CliModel>, String> {
     cli.list_models().await.map_err(|error| error.to_string())
 }
 
+#[tauri::command]
+async fn opencode_cli_version() -> Result<String, String> {
+    let cli = ai::opencode_cli::OpenCodeCli::new(None).map_err(|error| error.to_string())?;
+    cli.version().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn opencode_cli_models(refresh: bool) -> Result<Vec<ai::cli::CliModel>, String> {
+    let cli = ai::opencode_cli::OpenCodeCli::new(None).map_err(|error| error.to_string())?;
+    cli.list_models(refresh).await.map_err(|error| error.to_string())
+}
+
 /// List the models a provider offers (e.g. Ollama's installed models).
 #[tauri::command]
 async fn list_models(
@@ -2077,6 +2089,8 @@ pub fn run() {
             codex_cli_models,
             agy_cli_status,
             agy_cli_models,
+            opencode_cli_version,
+            opencode_cli_models,
             list_models,
             set_key,
             has_key,

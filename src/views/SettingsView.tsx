@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
@@ -15,6 +15,12 @@ const TRANSLATION_STYLES = [
   { value: "formal", label: "Formal", description: "Polite, formal language" },
   { value: "literary", label: "Literary", description: "Polished narrative prose" },
   { value: "concise", label: "Concise", description: "Short text for compact UI" },
+] as const;
+
+const MODEL_PRICE_GROUPS = [
+  ["free", "Free"],
+  ["paid", "Paid"],
+  ["unverified", "Price unverified"],
 ] as const;
 
 export default function SettingsView() {
@@ -37,6 +43,7 @@ export default function SettingsView() {
   const [cliStatus, setCliStatus] = useState<{ provider: ProviderKind; text: string; ok: boolean } | null>(null);
   const [cliModels, setCliModels] = useState<CliModel[]>([]);
   const [cliRefresh, setCliRefresh] = useState(0);
+  const refreshRequested = useRef(false);
   const [cliLoadingModels, setCliLoadingModels] = useState(false);
   const [cliModelsErr, setCliModelsErr] = useState<string | null>(null);
   const currentStatus = cliStatus?.provider === editing ? cliStatus : null;
@@ -48,14 +55,17 @@ export default function SettingsView() {
     setCliStatus(null);
     if (!isCli) return;
     let active = true;
-    const status = editing === "agy-cli" ? api.agyCliStatus : api.codexCliStatus;
+    const status = editing === "opencode-cli"
+      ? () => api.opencodeCliVersion().then((version) => ({ version, loggedIn: null }))
+      : editing === "agy-cli" ? api.agyCliStatus : api.codexCliStatus;
     const login = editing === "agy-cli" ? "agy" : "codex login";
     status().then(
       ({ version, loggedIn }) => {
         if (active) setCliStatus({
           provider: editing,
-          text: loggedIn ? `v${version} · Signed in` : `v${version} · Run ${login} to sign in`,
-          ok: loggedIn,
+          text: loggedIn === null ? `v${version} · Ready`
+            : loggedIn ? `v${version} · Signed in` : `v${version} · Run ${login} to sign in`,
+          ok: loggedIn !== false,
         });
       },
       (error) => {
@@ -75,8 +85,11 @@ export default function SettingsView() {
     let active = true;
     setCliLoadingModels(true);
     setCliModelsErr(null);
-    const listModels = editing === "agy-cli" ? api.agyCliModels : api.codexCliModels;
-    listModels().then(
+    const refresh = refreshRequested.current;
+    refreshRequested.current = false;
+    const modelsRequest = editing === "opencode-cli" ? api.opencodeCliModels(refresh)
+      : editing === "agy-cli" ? api.agyCliModels() : api.codexCliModels();
+    modelsRequest.then(
       (list) => {
         if (!active) return;
         setCliModels(list);
@@ -216,9 +229,16 @@ export default function SettingsView() {
               {cfg.model && !cliModels.some((model) => model.id === cfg.model) && (
                 <option value={cfg.model}>{cfg.model} (Saved)</option>
               )}
-              {cliModels.map(({ id, displayName }) => (
-                <option key={id} value={id}>{displayName}</option>
-              ))}
+              {editing === "opencode-cli"
+                ? MODEL_PRICE_GROUPS.map(([price, label]) => {
+                  const group = cliModels.filter((model) => (model.pricing ?? "unverified") === price);
+                  return group.length > 0 && (
+                    <optgroup key={price} label={label}>
+                      {group.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
+                    </optgroup>
+                  );
+                })
+                : cliModels.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
             </select>
           ) : (
             <>
@@ -237,7 +257,10 @@ export default function SettingsView() {
           <button
             type="button"
             className="ghost"
-            onClick={isCli ? () => setCliRefresh((current) => current + 1) : refreshModels}
+            onClick={isCli ? () => {
+              refreshRequested.current = true;
+              setCliRefresh((current) => current + 1);
+            } : refreshModels}
             disabled={modelLoading || (isCli && !cliReady)}
             style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}
           >

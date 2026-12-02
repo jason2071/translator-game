@@ -10,6 +10,7 @@ pub(crate) mod cli;
 pub mod codex_cli;
 pub mod gemini;
 pub mod openai;
+pub(crate) mod opencode_cli;
 pub mod prompt;
 pub mod retry;
 pub mod validation;
@@ -63,7 +64,7 @@ pub struct BatchReq {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
-    /// "openai" | "openrouter" | "local" | "ollama" | "anthropic" | "gemini" | "codex-cli" | "agy-cli"
+    /// Provider identifier matching one of the cases in `make_provider_for_run`.
     pub kind: String,
     pub base_url: Option<String>,
     pub model: String,
@@ -115,7 +116,7 @@ impl ProviderConfig {
         self.kind != "local" && !self.is_cli()
     }
     pub fn is_cli(&self) -> bool {
-        matches!(self.kind.as_str(), "codex-cli" | "agy-cli")
+        matches!(self.kind.as_str(), "codex-cli" | "agy-cli" | "opencode-cli")
     }
 }
 
@@ -377,6 +378,7 @@ pub fn make_provider_for_run(
         "gemini" => Ok(Box::new(gemini::Gemini::new(cfg))),
         "codex-cli" => Ok(Box::new(codex_cli::CodexCli::new(cancel)?)),
         "agy-cli" => Ok(Box::new(agy_cli::AgyCli::new(cancel)?)),
+        "opencode-cli" => Ok(Box::new(opencode_cli::OpenCodeCli::new(cancel)?)),
         other => Err(anyhow!("unknown provider kind: {other}")),
     }
 }

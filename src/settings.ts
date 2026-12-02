@@ -14,6 +14,7 @@ export const PROVIDER_LABELS: Record<ProviderKind, string> = {
   openai: "OpenAI",
   "codex-cli": "Codex CLI",
   "agy-cli": "Antigravity CLI",
+  "opencode-cli": "OpenCode CLI",
   openrouter: "OpenRouter",
   local: "Local (Ollama / LM Studio)",
   ollama: "Ollama Cloud",
@@ -26,6 +27,7 @@ export const PROVIDER_LABELS_SHORT: Record<ProviderKind, string> = {
   openai: "OpenAI",
   "codex-cli": "Codex CLI",
   "agy-cli": "Antigravity CLI",
+  "opencode-cli": "OpenCode CLI",
   openrouter: "OpenRouter",
   local: "Local",
   ollama: "Ollama",
@@ -40,6 +42,7 @@ export const PROVIDER_KINDS: ProviderKind[] = [
   "openai",
   "codex-cli",
   "agy-cli",
+  "opencode-cli",
   "anthropic",
   "gemini",
   "openrouter",
@@ -49,6 +52,7 @@ const DEFAULTS: Record<ProviderKind, ProviderConfig> = {
   openai: { kind: "openai", model: "gpt-4o-mini", temperature: 0.3 },
   "codex-cli": { kind: "codex-cli", model: "", batchSize: 20 },
   "agy-cli": { kind: "agy-cli", model: "", batchSize: 20 },
+  "opencode-cli": { kind: "opencode-cli", model: "", batchSize: 20 },
   openrouter: {
     kind: "openrouter",
     model: "openai/gpt-4o-mini",
@@ -71,7 +75,7 @@ const DEFAULTS: Record<ProviderKind, ProviderConfig> = {
 };
 
 export function isCliProvider(kind: ProviderKind) {
-  return kind === "codex-cli" || kind === "agy-cli";
+  return kind === "codex-cli" || kind === "agy-cli" || kind === "opencode-cli";
 }
 
 interface SettingsState {

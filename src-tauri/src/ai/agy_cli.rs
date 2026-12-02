@@ -222,6 +222,7 @@ fn parse_models(stdout: &str) -> Vec<CliModel> {
             (cli::valid_model(id) && !label.is_empty() && seen.insert(id)).then(|| CliModel {
                 id: id.to_owned(),
                 display_name: label.to_owned(),
+                pricing: None,
             })
         })
         .collect()
