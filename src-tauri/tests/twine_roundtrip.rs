@@ -19,6 +19,10 @@ const BODY: &str = r#"
 &lt;&lt;npcLine "&lt;span data-i18n-key='scene.hello'&gt;She said \"hello\".&lt;/span&gt;"&gt;&gt;
 &lt;&lt;npcLine "Emily" "How are you?"&gt;&gt;
 &lt;&lt;ci "Open the door" "hall"&gt;&gt;&lt;&lt;goto "Hall"&gt;&gt;&lt;&lt;/ci&gt;&gt;
+&lt;&lt;quest "&lt;span data-i18n-key='quest.clean'&gt;Help her clean&lt;/span&gt;" "&lt;span data-i18n-key='quest.clean.hint'&gt;living room, evening&lt;/span&gt;"&gt;&gt;
+&lt;&lt;quest "wait"&gt;&gt;
+&lt;&lt;quest $quest.title "kitchen"&gt;&gt;
+&lt;&lt;quest "Continue" "" "bonus"&gt;&gt;
 [[Take the stairs-&gt;Hall][$step to 1]] [[Hall]]
 </tw-passagedata>
 <tw-passagedata pid="2" name="Hall" tags="widget">Keep the widget unchanged</tw-passagedata>
@@ -72,7 +76,7 @@ fn roundtrip_identity() {
         let eng = engine::detect(dir.path()).unwrap();
         assert_eq!(eng.id(), "twine-sugarcube");
         let mut units = eng.extract(dir.path(), &ExtractOpts::default()).unwrap();
-        assert_eq!(units.len(), 6);
+        assert_eq!(units.len(), 10);
         for unit in &mut units {
             unit.translation = Some(unit.source.clone());
             unit.status = Status::Draft;
@@ -102,6 +106,10 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
                 ("She said \"hello\".", UnitKind::Dialogue),
                 ("How are you?", UnitKind::Dialogue),
                 ("Open the door", UnitKind::Choice),
+                ("Help her clean", UnitKind::Choice),
+                ("living room, evening", UnitKind::Choice),
+                ("kitchen", UnitKind::Choice),
+                ("Continue", UnitKind::Choice),
                 ("Take the stairs", UnitKind::Choice),
                 ("Hall", UnitKind::Choice),
             ]

@@ -263,6 +263,13 @@ impl Scanner<'_> {
     }
 
     fn macro_text(&mut self, range: Range<usize>, name: &str) {
+        // `<<quest "title" "hint" "bonus">>` shows both string arguments in the
+        // notebook. The bare `"wait"` title is an internal sentinel the widget
+        // replaces, and the third argument is a styling flag, so neither is text.
+        if name.eq_ignore_ascii_case("quest") {
+            self.quest_args(range);
+            return;
+        }
         let kind = match name {
             "npcLine" | "mcLine" | "maleLine" | "femaleLine" | "mcThinking" => UnitKind::Dialogue,
             "link" | "button" | "linkappend" | "linkprepend" | "linkreplace" | "mcci" | "ci"
@@ -305,6 +312,33 @@ impl Scanner<'_> {
             return;
         }
         self.scan(start + 1..end, kind, Some(quote));
+    }
+
+    /// Extract the title and hint of a `quest` macro: the first two arguments
+    /// when they are string literals. Expressions are skipped without losing
+    /// the argument position, so a literal hint after `$title` is still found.
+    fn quest_args(&mut self, range: Range<usize>) {
+        let mut cursor = range.start;
+        let mut arg = 0usize;
+        while cursor < range.end && arg < 2 {
+            cursor = skip_whitespace(self.text, cursor, range.end);
+            if cursor >= range.end {
+                break;
+            }
+            let byte = self.text.as_bytes()[cursor];
+            if byte == b'"' || byte == b'\'' {
+                let Some(end) = quote_end(self.text.as_bytes(), cursor, range.end, byte) else {
+                    return;
+                };
+                if !(arg == 0 && self.text[cursor + 1..end].trim() == "wait") {
+                    self.scan(cursor + 1..end, UnitKind::Choice, Some(byte));
+                }
+                cursor = end + 1;
+            } else {
+                cursor = skip_arg(self.text, cursor, range.end);
+            }
+            arg += 1;
+        }
     }
 
     fn link(&mut self, range: Range<usize>) {
@@ -393,6 +427,41 @@ impl Scanner<'_> {
             implicit_target,
         });
     }
+}
+
+fn skip_whitespace(text: &str, mut cursor: usize, end: usize) -> usize {
+    while cursor < end && text.as_bytes()[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    cursor
+}
+
+/// Advance past one macro argument without interpreting it. Quoted strings and
+/// bracketed expressions may contain whitespace, so both are tracked.
+fn skip_arg(text: &str, mut cursor: usize, end: usize) -> usize {
+    let bytes = text.as_bytes();
+    let mut depth = 0i32;
+    while cursor < end {
+        match bytes[cursor] {
+            b'"' | b'\'' => {
+                let Some(close) = quote_end(bytes, cursor, end, bytes[cursor]) else {
+                    return end;
+                };
+                cursor = close + 1;
+            }
+            b'(' | b'[' | b'{' => {
+                depth += 1;
+                cursor += 1;
+            }
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                cursor += 1;
+            }
+            byte if depth == 0 && byte.is_ascii_whitespace() => return cursor,
+            _ => cursor += 1,
+        }
+    }
+    cursor
 }
 
 fn simple_escapes(text: &str) -> bool {
