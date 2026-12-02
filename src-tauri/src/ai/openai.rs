@@ -401,6 +401,7 @@ mod tests {
             tone: None,
             system_prompt: None,
             thinking: None,
+            effort: None,
         };
         let provider = OpenAiCompat::ollama_cloud(&cfg);
         let content = provider

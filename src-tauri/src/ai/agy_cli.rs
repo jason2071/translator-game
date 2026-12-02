@@ -24,7 +24,10 @@ use super::{
 pub struct AgyCli {
     executable: PathBuf,
     cancel: Option<Arc<AtomicBool>>,
+    effort: Option<String>,
 }
+
+const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 impl AgyCli {
     pub fn new(cancel: Option<Arc<AtomicBool>>) -> Result<Self> {
@@ -40,7 +43,18 @@ impl AgyCli {
             .map(|dir| dir.join(binary))
             .find(|path| path.is_file())
             .ok_or(AgyFailure(Failure::Missing))?;
-        Ok(Self { executable, cancel })
+        Ok(Self {
+            executable,
+            cancel,
+            effort: None,
+        })
+    }
+
+    /// Apply the configured reasoning effort, validating it against the values
+    /// this CLI accepts. `None` keeps the CLI's own default.
+    pub fn with_effort(mut self, effort: Option<String>) -> Result<Self> {
+        self.effort = normalize_effort(effort)?;
+        Ok(self)
     }
 
     fn command(&self, dir: &Path) -> Command {
@@ -157,6 +171,9 @@ impl AgyCli {
             std::fs::write(&schema_path, schema).map_err(|_| AgyFailure(Failure::Setup))?;
             cmd.arg("--json-schema").arg(schema_path);
         }
+        if let Some(effort) = &self.effort {
+            cmd.arg("--effort").arg(effort);
+        }
         let request = json!({
             "event": "user",
             "message": {"content": cli::request_text(system, input)},
@@ -204,6 +221,19 @@ impl TranslationProvider for AgyCli {
         _max_tokens: u32,
     ) -> Result<String> {
         self.ask(system, input, model, None).await
+    }
+}
+
+fn normalize_effort(effort: Option<String>) -> std::result::Result<Option<String>, Failure> {
+    let effort = effort
+        .map(|effort| effort.trim().to_owned())
+        .filter(|effort| !effort.is_empty());
+    match effort {
+        Some(effort) if cli::valid_effort_name(&effort) && EFFORTS.contains(&effort.as_str()) => {
+            Ok(Some(effort))
+        }
+        Some(_) => Err(Failure::InvalidEffort),
+        None => Ok(None),
     }
 }
 
@@ -323,6 +353,27 @@ fn classify(details: &str) -> Failure {
 mod tests {
     use super::*;
     use crate::{ai::BatchItem, engine::protect};
+
+    #[test]
+    fn accepts_known_efforts_and_rejects_unknown_ones() {
+        assert_eq!(
+            normalize_effort(Some("max".into())).unwrap().as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            normalize_effort(Some(" high ".into())).unwrap().as_deref(),
+            Some("high")
+        );
+        assert_eq!(normalize_effort(None).unwrap(), None);
+        assert_eq!(
+            normalize_effort(Some("minimal".into())),
+            Err(Failure::InvalidEffort)
+        );
+        assert_eq!(
+            normalize_effort(Some("high; rm".into())),
+            Err(Failure::InvalidEffort)
+        );
+    }
 
     #[test]
     fn reads_model_slugs_and_labels() {

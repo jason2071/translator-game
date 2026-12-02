@@ -43,6 +43,7 @@ pub enum Failure {
     Timeout,
     Cancelled,
     InvalidModel,
+    InvalidEffort,
     Process,
     InvalidResponse,
 }
@@ -66,6 +67,7 @@ impl Failure {
             Self::Timeout => write!(f, "{name} timed out."),
             Self::Cancelled => write!(f, "{name} cancelled."),
             Self::InvalidModel => write!(f, "{name} could not use the selected model. Check the model ID or use the CLI default."),
+            Self::InvalidEffort => write!(f, "{name} could not use the selected reasoning effort. Choose a supported value or the CLI default."),
             Self::Process => write!(f, "{name} request failed. Check the connection or try Test in Settings."),
             Self::InvalidResponse => write!(f, "{name} returned an invalid translation response."),
         }
@@ -135,6 +137,16 @@ pub(super) fn valid_model(model: &str) -> bool {
         && model
             .bytes()
             .all(|ch| ch.is_ascii_alphanumeric() || b"._:/-".contains(&ch))
+}
+
+/// A reasoning-effort token is passed to a CLI as one argument, so keep it to a
+/// single safe word. Each provider still checks its own supported values.
+pub(super) fn valid_effort_name(effort: &str) -> bool {
+    !effort.is_empty()
+        && effort.len() <= 32
+        && effort
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"._-".contains(&ch))
 }
 
 #[derive(Serialize)]

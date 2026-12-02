@@ -181,6 +181,8 @@ export interface ProviderConfig {
   tone?: string;
   systemPrompt?: string;
   thinking?: boolean;
+  /** Reasoning effort for CLI providers (Codex/Antigravity/OpenCode); empty = CLI default. */
+  effort?: string;
 }
 
 export interface CliStatus {

@@ -23,6 +23,14 @@ const MODEL_PRICE_GROUPS = [
   ["unverified", "Price unverified"],
 ] as const;
 
+/** Reasoning-effort values accepted by each CLI (from their own --help/config). */
+const CLI_EFFORTS: Partial<Record<ProviderKind, string[]>> = {
+  "codex-cli": ["minimal", "low", "medium", "high", "xhigh"],
+  "agy-cli": ["low", "medium", "high", "xhigh", "max"],
+};
+// OpenCode's --variant is provider-specific, so these are suggestions only.
+const OPENCODE_EFFORTS = ["minimal", "low", "medium", "high", "max"];
+
 export default function SettingsView() {
   const s = useSettings();
   // Which provider this modal is *configuring* — independent of the active (Run)
@@ -327,18 +335,42 @@ export default function SettingsView() {
           </span>
         </div>
 
-        {!isCli && (
-          <>
-            <label>Reasoning</label>
-            <label className="chk settings-toggle">
+        <label>{isCli ? "Reasoning effort" : "Reasoning"}</label>
+        {isCli ? (
+          editing === "opencode-cli" ? (
+            <>
               <input
-                type="checkbox"
-                checked={s.thinking}
-                onChange={(e) => s.setShared({ thinking: e.target.checked })}
+                id="provider-reasoning"
+                list="provider-reasoning-options"
+                placeholder="CLI default"
+                value={cfg.effort ?? ""}
+                onChange={(e) => s.updateProvider(editing, { effort: e.target.value.trim() || undefined })}
               />
-              Enabled
-            </label>
-          </>
+              <datalist id="provider-reasoning-options">
+                {OPENCODE_EFFORTS.map((effort) => <option key={effort} value={effort} />)}
+              </datalist>
+            </>
+          ) : (
+            <select
+              id="provider-reasoning"
+              value={cfg.effort ?? ""}
+              onChange={(e) => s.updateProvider(editing, { effort: e.target.value || undefined })}
+            >
+              <option value="">CLI default</option>
+              {(CLI_EFFORTS[editing] ?? []).map((effort) => (
+                <option key={effort} value={effort}>{effort}</option>
+              ))}
+            </select>
+          )
+        ) : (
+          <label className="chk settings-toggle">
+            <input
+              type="checkbox"
+              checked={s.thinking}
+              onChange={(e) => s.setShared({ thinking: e.target.checked })}
+            />
+            Enabled
+          </label>
         )}
 
         <div className="test-row settings-test-row">

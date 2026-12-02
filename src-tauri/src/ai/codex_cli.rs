@@ -44,14 +44,25 @@ struct CatalogModel {
 pub struct CodexCli {
     executable: PathBuf,
     cancel: Option<Arc<AtomicBool>>,
+    effort: Option<String>,
 }
+
+const EFFORTS: &[&str] = &["minimal", "low", "medium", "high", "xhigh"];
 
 impl CodexCli {
     pub fn new(cancel: Option<Arc<AtomicBool>>) -> Result<Self> {
         Ok(Self {
             executable: find_executable()?,
             cancel,
+            effort: None,
         })
+    }
+
+    /// Apply the configured reasoning effort, validating it against the values
+    /// this CLI accepts. `None` keeps the CLI's own default.
+    pub fn with_effort(mut self, effort: Option<String>) -> Result<Self> {
+        self.effort = normalize_effort(effort)?;
+        Ok(self)
     }
 
     pub async fn status(&self) -> Result<CliStatus> {
@@ -181,6 +192,10 @@ impl CodexCli {
             fs::write(&schema_path, schema).map_err(|_| Failure::Setup)?;
             cmd.arg("--output-schema").arg(schema_path);
         }
+        if let Some(effort) = &self.effort {
+            cmd.arg("-c")
+                .arg(format!("model_reasoning_effort=\"{effort}\""));
+        }
         cmd.arg("-");
         let request = cli::request_text(system, input);
         let output = run(&mut cmd, &request, TIMEOUT, self.cancel.as_deref()).await?;
@@ -300,6 +315,19 @@ impl TranslationProvider for CodexCli {
         _max_tokens: u32,
     ) -> Result<String> {
         self.ask(system, user, model, None).await
+    }
+}
+
+fn normalize_effort(effort: Option<String>) -> std::result::Result<Option<String>, Failure> {
+    let effort = effort
+        .map(|effort| effort.trim().to_owned())
+        .filter(|effort| !effort.is_empty());
+    match effort {
+        Some(effort) if cli::valid_effort_name(&effort) && EFFORTS.contains(&effort.as_str()) => {
+            Ok(Some(effort))
+        }
+        Some(_) => Err(Failure::InvalidEffort),
+        None => Ok(None),
     }
 }
 
@@ -447,6 +475,28 @@ mod tests {
 
     use super::*;
     use crate::{ai::BatchItem, engine::protect};
+
+    #[test]
+    fn accepts_known_efforts_and_rejects_unknown_ones() {
+        assert_eq!(
+            normalize_effort(Some("high".into())).unwrap().as_deref(),
+            Some("high")
+        );
+        assert_eq!(
+            normalize_effort(Some("  low  ".into())).unwrap().as_deref(),
+            Some("low")
+        );
+        assert_eq!(normalize_effort(None).unwrap(), None);
+        assert_eq!(normalize_effort(Some("  ".into())).unwrap(), None);
+        assert_eq!(
+            normalize_effort(Some("ultra".into())),
+            Err(Failure::InvalidEffort)
+        );
+        assert_eq!(
+            normalize_effort(Some("high; rm".into())),
+            Err(Failure::InvalidEffort)
+        );
+    }
 
     #[tokio::test]
     async fn model_catalog_reads_pages_and_keeps_text_model_ids() {

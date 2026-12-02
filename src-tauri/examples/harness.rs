@@ -104,6 +104,7 @@ fn local_cfg(model: &str, batch: usize) -> ProviderConfig {
         tone: Some("casual".into()),
         system_prompt: None,
         thinking: Some(false),
+        effort: None,
     }
 }
 

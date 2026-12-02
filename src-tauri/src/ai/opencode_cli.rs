@@ -27,6 +27,7 @@ pub struct OpenCodeCli {
     executable: PathBuf,
     cancel: Option<Arc<AtomicBool>>,
     version: OnceLock<String>,
+    effort: Option<String>,
 }
 
 impl OpenCodeCli {
@@ -35,7 +36,15 @@ impl OpenCodeCli {
             executable: find_executable().ok_or(OpenCodeFailure(Failure::Missing))?,
             cancel,
             version: OnceLock::new(),
+            effort: None,
         })
+    }
+
+    /// Apply the configured reasoning effort as OpenCode's model variant.
+    /// Variant names are provider-specific, so only the token shape is checked.
+    pub fn with_effort(mut self, effort: Option<String>) -> Result<Self> {
+        self.effort = normalize_effort(effort).map_err(OpenCodeFailure)?;
+        Ok(self)
     }
 
     fn command(&self, dir: &Path) -> Command {
@@ -125,6 +134,9 @@ impl OpenCodeCli {
             }
             cmd.arg(format!("--model={model}"));
         }
+        if let Some(effort) = &self.effort {
+            cmd.arg("--variant").arg(effort);
+        }
         let output = cli::run_with_diagnostics(
             &mut cmd,
             &cli::request_text(system, input),
@@ -169,6 +181,17 @@ impl TranslationProvider for OpenCodeCli {
         _max_tokens: u32,
     ) -> Result<String> {
         self.ask(system, input, model).await
+    }
+}
+
+fn normalize_effort(effort: Option<String>) -> std::result::Result<Option<String>, Failure> {
+    let effort = effort
+        .map(|effort| effort.trim().to_owned())
+        .filter(|effort| !effort.is_empty());
+    match effort {
+        Some(effort) if cli::valid_effort_name(&effort) => Ok(Some(effort)),
+        Some(_) => Err(Failure::InvalidEffort),
+        None => Ok(None),
     }
 }
 
@@ -401,6 +424,29 @@ fn native_binary(path: PathBuf) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use crate::{ai::BatchItem, engine::protect};
+
+    #[test]
+    fn accepts_provider_specific_variants_and_rejects_unsafe_tokens() {
+        assert_eq!(
+            normalize_effort(Some("max".into())).unwrap().as_deref(),
+            Some("max")
+        );
+        assert_eq!(
+            normalize_effort(Some(" custom-x ".into()))
+                .unwrap()
+                .as_deref(),
+            Some("custom-x")
+        );
+        assert_eq!(normalize_effort(None).unwrap(), None);
+        assert_eq!(
+            normalize_effort(Some("high; rm".into())),
+            Err(Failure::InvalidEffort)
+        );
+        assert_eq!(
+            normalize_effort(Some("two words".into())),
+            Err(Failure::InvalidEffort)
+        );
+    }
 
     #[test]
     fn catalog_groups_confirmed_free_paid_and_unverified_models() {

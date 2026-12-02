@@ -81,6 +81,9 @@ pub struct ProviderConfig {
     pub system_prompt: Option<String>,
     /// Enable/disable model "thinking"/reasoning (mainly Ollama). None = default.
     pub thinking: Option<bool>,
+    /// Reasoning effort for the CLI providers (Codex, Antigravity, OpenCode).
+    /// None/empty leaves the CLI's own default.
+    pub effort: Option<String>,
 }
 
 impl ProviderConfig {
@@ -376,9 +379,15 @@ pub fn make_provider_for_run(
         "ollama" => Ok(Box::new(openai::OpenAiCompat::ollama_cloud(cfg))),
         "anthropic" => Ok(Box::new(anthropic::Anthropic::new(cfg))),
         "gemini" => Ok(Box::new(gemini::Gemini::new(cfg))),
-        "codex-cli" => Ok(Box::new(codex_cli::CodexCli::new(cancel)?)),
-        "agy-cli" => Ok(Box::new(agy_cli::AgyCli::new(cancel)?)),
-        "opencode-cli" => Ok(Box::new(opencode_cli::OpenCodeCli::new(cancel)?)),
+        "codex-cli" => Ok(Box::new(
+            codex_cli::CodexCli::new(cancel)?.with_effort(cfg.effort.clone())?,
+        )),
+        "agy-cli" => Ok(Box::new(
+            agy_cli::AgyCli::new(cancel)?.with_effort(cfg.effort.clone())?,
+        )),
+        "opencode-cli" => Ok(Box::new(
+            opencode_cli::OpenCodeCli::new(cancel)?.with_effort(cfg.effort.clone())?,
+        )),
         other => Err(anyhow!("unknown provider kind: {other}")),
     }
 }
@@ -423,6 +432,7 @@ mod tests {
             tone: None,
             system_prompt: None,
             thinking: None,
+            effort: None,
         };
         assert_eq!(resolve_base(&cfg), "https://ollama.com");
         assert!(cfg.needs_key());
