@@ -141,9 +141,11 @@ pub(super) fn extract(data: &str) -> Vec<Span> {
             name: &name,
             spans: &mut spans,
             assigned: Vec::new(),
+            pending: Vec::new(),
             resolved: Vec::new(),
         };
         scanner.scan(0..text.len(), UnitKind::Dialogue, None);
+        scanner.flush_assignments();
     }
     // A `<<quest NAME>>` title lives at the earlier `<<set NAME = "…">>`, so the
     // spans are emitted out of document order; inject needs them ascending.
@@ -183,6 +185,9 @@ struct Scanner<'a> {
     /// `<<set NAME = "literal">>` seen so far in this passage: `<<quest NAME>>`
     /// points at the literal, which is text even though a plain `set` is code.
     assigned: Vec<(String, Range<usize>, u8)>,
+    /// Every literal assignment in this passage, newest last. Custom menus read
+    /// them through `_options`/`<<run>>` helpers, so nothing else points at them.
+    pending: Vec<(Range<usize>, u8)>,
     /// Literals already emitted through `assigned`, so repeated references to the
     /// same variable do not create duplicate units.
     resolved: Vec<Range<usize>>,
@@ -288,6 +293,8 @@ impl Scanner<'_> {
         }
         let kind = match name {
             "npcLine" | "mcLine" | "maleLine" | "femaleLine" | "mcThinking" => UnitKind::Dialogue,
+            "notification" | "warningText" | "infoText" => UnitKind::Message,
+            "collapsiblePanel" => UnitKind::Title,
             "link" | "button" | "linkappend" | "linkprepend" | "linkreplace" | "mcci" | "ci"
             | "lrs" | "mclrs" | "mLink" | "locationButton" => UnitKind::Choice,
             _ => return,
@@ -318,9 +325,15 @@ impl Scanner<'_> {
         }
         let args_end = range.start + self.text[range.clone()].trim_end().len();
         let start = args_end - args.len();
-        let Some(quote @ (b'"' | b'\'')) = args.as_bytes().first().copied() else {
+        let Some(first) = args.as_bytes().first().copied() else {
             return;
         };
+        if first != b'"' && first != b'\'' {
+            // `<<ci _title>>`: the label lives in the `<<set>>` for `_title`.
+            self.resolve_arg(start..args_end, kind, false);
+            return;
+        }
+        let quote = first;
         let Some(end) = quote_end(self.text.as_bytes(), start, range.end, quote) else {
             return;
         };
@@ -368,6 +381,7 @@ impl Scanner<'_> {
         };
         self.assigned.retain(|(known, _, _)| *known != name);
         self.assigned.push((name, cursor + 1..end, quote));
+        self.pending.push((cursor + 1..end, quote));
     }
 
     /// Extract the title and hint of a `quest` macro: the first two arguments
@@ -390,17 +404,19 @@ impl Scanner<'_> {
                 cursor = end + 1;
             } else {
                 let end = skip_arg(self.text, cursor, range.end);
-                self.quest_var(cursor..end, arg);
+                self.resolve_arg(cursor..end, UnitKind::Choice, arg == 0);
                 cursor = end;
             }
             arg += 1;
         }
     }
 
-    /// `<<quest _title …>>` shows whatever `<<set _title = "…">>` assigned.
-    fn quest_var(&mut self, range: Range<usize>, arg: usize) {
+    /// Emit the literal a `<<set>>` gave a variable, once per passage:
+    /// `<<ci _title>>` and `<<npcLine _line>>` show the prepared text.
+    fn resolve_arg(&mut self, range: Range<usize>, kind: UnitKind, skip_wait: bool) {
         let text = self.text;
-        let name = text[range].trim();
+        let end = skip_arg(text, range.start, range.end);
+        let name = text[range.start..end].trim();
         if name.is_empty()
             || name.as_bytes()[0].is_ascii_digit()
             || !name.bytes().all(is_ident_byte)
@@ -420,7 +436,26 @@ impl Scanner<'_> {
             return;
         }
         self.resolved.push(literal.clone());
-        self.quest_arg(literal, quote, arg);
+        if skip_wait && text[literal.clone()].trim() == "wait" {
+            return;
+        }
+        self.scan(literal, kind, Some(quote));
+    }
+
+    /// Emit `<<set>>` literals that no recognised macro shows. Custom menus keep
+    /// their entries in variables and render them through `_options`/`<<run>>`,
+    /// so the assignment is the only pointer to that text. Only strings carrying
+    /// an i18n key qualify: those are display markup, not logic values.
+    fn flush_assignments(&mut self) {
+        for (literal, quote) in std::mem::take(&mut self.pending) {
+            if self.resolved.contains(&literal)
+                || !self.text[literal.clone()].contains("data-i18n-key")
+            {
+                continue;
+            }
+            self.resolved.push(literal.clone());
+            self.scan(literal, UnitKind::Dialogue, Some(quote));
+        }
     }
 
     fn quest_arg(&mut self, range: Range<usize>, quote: u8, arg: usize) {

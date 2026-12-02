@@ -28,6 +28,15 @@ const BODY: &str = r#"
 &lt;&lt;set _stale = "Stale text"&gt;&gt;
 &lt;&lt;set _stale = $computed&gt;&gt;
 &lt;&lt;quest _stale&gt;&gt;
+&lt;&lt;set _label = "&lt;span data-i18n-key='action.talk'&gt;Talk to her&lt;/span&gt;"&gt;&gt;
+&lt;&lt;ci _label&gt;&gt;
+&lt;&lt;notification "&lt;span data-i18n-key='note.sword'&gt;Sword power up&lt;/span&gt;"&gt;&gt;
+&lt;&lt;warningText "Careful now"&gt;&gt;
+&lt;&lt;infoText "New item available"&gt;&gt;
+&lt;&lt;collapsiblePanel "How do I save?"&gt;&gt;
+&lt;&lt;set _menu = "&lt;span data-i18n-key='menu.kiss'&gt;Kiss her&lt;/span&gt;"&gt;&gt;
+&lt;&lt;run _options.push({title: _menu})&gt;&gt;
+&lt;&lt;set _style = "plain-css"&gt;&gt;
 [[Take the stairs-&gt;Hall][$step to 1]] [[Hall]]
 </tw-passagedata>
 <tw-passagedata pid="2" name="Hall" tags="widget">Keep the widget unchanged</tw-passagedata>
@@ -81,7 +90,7 @@ fn roundtrip_identity() {
         let eng = engine::detect(dir.path()).unwrap();
         assert_eq!(eng.id(), "twine-sugarcube");
         let mut units = eng.extract(dir.path(), &ExtractOpts::default()).unwrap();
-        assert_eq!(units.len(), 11);
+        assert_eq!(units.len(), 17);
         for unit in &mut units {
             unit.translation = Some(unit.source.clone());
             unit.status = Status::Draft;
@@ -116,6 +125,12 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
                 ("kitchen", UnitKind::Choice),
                 ("Continue", UnitKind::Choice),
                 ("Check the night", UnitKind::Choice),
+                ("Talk to her", UnitKind::Choice),
+                ("Sword power up", UnitKind::Message),
+                ("Careful now", UnitKind::Message),
+                ("New item available", UnitKind::Message),
+                ("How do I save?", UnitKind::Title),
+                ("Kiss her", UnitKind::Dialogue),
                 ("Take the stairs", UnitKind::Choice),
                 ("Hall", UnitKind::Choice),
             ]
