@@ -140,9 +140,14 @@ pub(super) fn extract(data: &str) -> Vec<Span> {
             base: body.start(),
             name: &name,
             spans: &mut spans,
+            assigned: Vec::new(),
+            resolved: Vec::new(),
         };
         scanner.scan(0..text.len(), UnitKind::Dialogue, None);
     }
+    // A `<<quest NAME>>` title lives at the earlier `<<set NAME = "…">>`, so the
+    // spans are emitted out of document order; inject needs them ascending.
+    spans.sort_by_key(|span| span.range.start);
     spans
 }
 
@@ -175,6 +180,12 @@ struct Scanner<'a> {
     base: usize,
     name: &'a str,
     spans: &'a mut Vec<Span>,
+    /// `<<set NAME = "literal">>` seen so far in this passage: `<<quest NAME>>`
+    /// points at the literal, which is text even though a plain `set` is code.
+    assigned: Vec<(String, Range<usize>, u8)>,
+    /// Literals already emitted through `assigned`, so repeated references to the
+    /// same variable do not create duplicate units.
+    resolved: Vec<Range<usize>>,
 }
 
 impl Scanner<'_> {
@@ -263,6 +274,11 @@ impl Scanner<'_> {
     }
 
     fn macro_text(&mut self, range: Range<usize>, name: &str) {
+        // `<<set _title = "text">>` holds text only when a `quest` shows it.
+        if name.eq_ignore_ascii_case("set") {
+            self.set_assignment(range);
+            return;
+        }
         // `<<quest "title" "hint" "bonus">>` shows both string arguments in the
         // notebook. The bare `"wait"` title is an internal sentinel the widget
         // replaces, and the third argument is a styling flag, so neither is text.
@@ -314,6 +330,46 @@ impl Scanner<'_> {
         self.scan(start + 1..end, kind, Some(quote));
     }
 
+    /// Remember `<<set NAME = "text">>` (`to` also works) when the value starts
+    /// with a string literal, so a later `<<quest NAME …>>` can point at it.
+    /// Any other assignment forgets NAME: a variable built at runtime must not
+    /// fall back to the value an earlier branch gave it.
+    fn set_assignment(&mut self, range: Range<usize>) {
+        let text = self.text;
+        let mut cursor = skip_whitespace(text, range.start, range.end);
+        let name_start = cursor;
+        while cursor < range.end && is_ident_byte(text.as_bytes()[cursor]) {
+            cursor += 1;
+        }
+        if cursor == name_start || text.as_bytes()[name_start].is_ascii_digit() {
+            return;
+        }
+        let name = text[name_start..cursor].to_owned();
+        cursor = skip_whitespace(text, cursor, range.end);
+        let after_name = &text[cursor..range.end];
+        let value = if let Some(rest) = after_name.strip_prefix('=') {
+            range.end - rest.len()
+        } else if let Some(rest) = after_name
+            .strip_prefix("to")
+            .filter(|rest| rest.starts_with(char::is_whitespace))
+        {
+            range.end - rest.len()
+        } else {
+            self.assigned.retain(|(known, _, _)| *known != name);
+            return;
+        };
+        cursor = skip_whitespace(text, value, range.end);
+        let Some(&quote @ (b'"' | b'\'')) = text.as_bytes().get(cursor) else {
+            self.assigned.retain(|(known, _, _)| *known != name);
+            return;
+        };
+        let Some(end) = quote_end(text.as_bytes(), cursor, range.end, quote) else {
+            return;
+        };
+        self.assigned.retain(|(known, _, _)| *known != name);
+        self.assigned.push((name, cursor + 1..end, quote));
+    }
+
     /// Extract the title and hint of a `quest` macro: the first two arguments
     /// when they are string literals. Expressions are skipped without losing
     /// the argument position, so a literal hint after `$title` is still found.
@@ -330,15 +386,48 @@ impl Scanner<'_> {
                 let Some(end) = quote_end(self.text.as_bytes(), cursor, range.end, byte) else {
                     return;
                 };
-                if !(arg == 0 && self.text[cursor + 1..end].trim() == "wait") {
-                    self.scan(cursor + 1..end, UnitKind::Choice, Some(byte));
-                }
+                self.quest_arg(cursor + 1..end, byte, arg);
                 cursor = end + 1;
             } else {
-                cursor = skip_arg(self.text, cursor, range.end);
+                let end = skip_arg(self.text, cursor, range.end);
+                self.quest_var(cursor..end, arg);
+                cursor = end;
             }
             arg += 1;
         }
+    }
+
+    /// `<<quest _title …>>` shows whatever `<<set _title = "…">>` assigned.
+    fn quest_var(&mut self, range: Range<usize>, arg: usize) {
+        let text = self.text;
+        let name = text[range].trim();
+        if name.is_empty()
+            || name.as_bytes()[0].is_ascii_digit()
+            || !name.bytes().all(is_ident_byte)
+        {
+            return;
+        }
+        let assigned = self
+            .assigned
+            .iter()
+            .rev()
+            .find(|(known, _, _)| known == name)
+            .map(|(_, literal, quote)| (literal.clone(), *quote));
+        let Some((literal, quote)) = assigned else {
+            return;
+        };
+        if self.resolved.contains(&literal) {
+            return;
+        }
+        self.resolved.push(literal.clone());
+        self.quest_arg(literal, quote, arg);
+    }
+
+    fn quest_arg(&mut self, range: Range<usize>, quote: u8, arg: usize) {
+        if arg == 0 && self.text[range.clone()].trim() == "wait" {
+            return;
+        }
+        self.scan(range, UnitKind::Choice, Some(quote));
     }
 
     fn link(&mut self, range: Range<usize>) {
@@ -427,6 +516,10 @@ impl Scanner<'_> {
             implicit_target,
         });
     }
+}
+
+fn is_ident_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
 }
 
 fn skip_whitespace(text: &str, mut cursor: usize, end: usize) -> usize {

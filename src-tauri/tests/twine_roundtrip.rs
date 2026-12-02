@@ -23,6 +23,11 @@ const BODY: &str = r#"
 &lt;&lt;quest "wait"&gt;&gt;
 &lt;&lt;quest $quest.title "kitchen"&gt;&gt;
 &lt;&lt;quest "Continue" "" "bonus"&gt;&gt;
+&lt;&lt;set _qtitle = "&lt;span data-i18n-key='quest.night'&gt;Check the night&lt;/span&gt;" + _marker&gt;&gt;
+&lt;&lt;quest _qtitle "" "bonus"&gt;&gt;
+&lt;&lt;set _stale = "Stale text"&gt;&gt;
+&lt;&lt;set _stale = $computed&gt;&gt;
+&lt;&lt;quest _stale&gt;&gt;
 [[Take the stairs-&gt;Hall][$step to 1]] [[Hall]]
 </tw-passagedata>
 <tw-passagedata pid="2" name="Hall" tags="widget">Keep the widget unchanged</tw-passagedata>
@@ -76,7 +81,7 @@ fn roundtrip_identity() {
         let eng = engine::detect(dir.path()).unwrap();
         assert_eq!(eng.id(), "twine-sugarcube");
         let mut units = eng.extract(dir.path(), &ExtractOpts::default()).unwrap();
-        assert_eq!(units.len(), 10);
+        assert_eq!(units.len(), 11);
         for unit in &mut units {
             unit.translation = Some(unit.source.clone());
             unit.status = Status::Draft;
@@ -110,6 +115,7 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
                 ("living room, evening", UnitKind::Choice),
                 ("kitchen", UnitKind::Choice),
                 ("Continue", UnitKind::Choice),
+                ("Check the night", UnitKind::Choice),
                 ("Take the stairs", UnitKind::Choice),
                 ("Hall", UnitKind::Choice),
             ]
