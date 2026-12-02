@@ -163,6 +163,7 @@ export type ProviderKind =
   | "local"
   | "ollama"
   | "codex-cli"
+  | "agy-cli"
   | "anthropic"
   | "gemini";
 
@@ -181,12 +182,12 @@ export interface ProviderConfig {
   thinking?: boolean;
 }
 
-export interface CodexCliStatus {
+export interface CliStatus {
   version: string;
   loggedIn: boolean;
 }
 
-export interface CodexCliModel {
+export interface CliModel {
   id: string;
   displayName: string;
 }
@@ -349,8 +350,10 @@ export const api = {
   cancelTranslation: () => invoke<void>("cancel_translation"),
   testProvider: (config: ProviderConfig) =>
     invoke<string>("test_provider", { config }),
-  codexCliStatus: () => invoke<CodexCliStatus>("codex_cli_status"),
-  codexCliModels: () => invoke<CodexCliModel[]>("codex_cli_models"),
+  codexCliStatus: () => invoke<CliStatus>("codex_cli_status"),
+  codexCliModels: () => invoke<CliModel[]>("codex_cli_models"),
+  agyCliStatus: () => invoke<CliStatus>("agy_cli_status"),
+  agyCliModels: () => invoke<CliModel[]>("agy_cli_models"),
   listModels: (config: ProviderConfig) =>
     invoke<string[]>("list_models", { config }),
 

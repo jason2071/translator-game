@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type CodexCliModel, type ProviderKind } from "../ipc";
-import { PROVIDER_LABELS, PROVIDER_KINDS, useSettings } from "../settings";
+import { api, type CliModel, type ProviderKind } from "../ipc";
+import { isCliProvider, PROVIDER_LABELS, PROVIDER_KINDS, useSettings } from "../settings";
 
 const UPDATES_ENABLED = !import.meta.env.DEV;
 import { Icon } from "../components/Icon";
@@ -23,8 +23,8 @@ export default function SettingsView() {
   // provider, and opened on it. Changing this picker only changes which provider is edited.
   const [editing, setEditing] = useState<ProviderKind>(s.active);
   const cfg = s.providers[editing];
-  const isCodex = editing === "codex-cli";
-  const needsKey = editing !== "local" && !isCodex;
+  const isCli = isCliProvider(editing);
+  const needsKey = editing !== "local" && !isCli;
 
   const [keyInput, setKeyInput] = useState("");
   const [hasKey, setHasKey] = useState(false);
@@ -34,59 +34,64 @@ export default function SettingsView() {
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsErr, setModelsErr] = useState<string | null>(null);
   const [cliCheck, setCliCheck] = useState(0);
-  const [cliStatus, setCliStatus] = useState<{ text: string; ok: boolean } | null>(null);
-  const [codexModels, setCodexModels] = useState<CodexCliModel[]>([]);
-  const [codexRefresh, setCodexRefresh] = useState(0);
-  const [codexLoadingModels, setCodexLoadingModels] = useState(false);
-  const [codexModelsErr, setCodexModelsErr] = useState<string | null>(null);
-  const codexReady = isCodex && cliStatus?.ok === true;
-  const modelError = isCodex ? codexModelsErr : modelsErr;
-  const modelLoading = isCodex ? codexLoadingModels : loadingModels;
+  const [cliStatus, setCliStatus] = useState<{ provider: ProviderKind; text: string; ok: boolean } | null>(null);
+  const [cliModels, setCliModels] = useState<CliModel[]>([]);
+  const [cliRefresh, setCliRefresh] = useState(0);
+  const [cliLoadingModels, setCliLoadingModels] = useState(false);
+  const [cliModelsErr, setCliModelsErr] = useState<string | null>(null);
+  const currentStatus = cliStatus?.provider === editing ? cliStatus : null;
+  const cliReady = isCli && currentStatus?.ok === true;
+  const modelError = isCli ? cliModelsErr : modelsErr;
+  const modelLoading = isCli ? cliLoadingModels : loadingModels;
 
   useEffect(() => {
     setCliStatus(null);
-    if (!isCodex) return;
+    if (!isCli) return;
     let active = true;
-    api.codexCliStatus().then(
+    const status = editing === "agy-cli" ? api.agyCliStatus : api.codexCliStatus;
+    const login = editing === "agy-cli" ? "agy" : "codex login";
+    status().then(
       ({ version, loggedIn }) => {
         if (active) setCliStatus({
-          text: loggedIn ? `v${version} · Signed in` : `v${version} · Run codex login to sign in`,
+          provider: editing,
+          text: loggedIn ? `v${version} · Signed in` : `v${version} · Run ${login} to sign in`,
           ok: loggedIn,
         });
       },
       (error) => {
-        if (active) setCliStatus({ text: String(error), ok: false });
+        if (active) setCliStatus({ provider: editing, text: String(error), ok: false });
       },
     );
     return () => { active = false; };
-  }, [isCodex, cliCheck]);
+  }, [editing, isCli, cliCheck]);
 
   useEffect(() => {
-    if (!codexReady) {
-      setCodexModels([]);
-      setCodexModelsErr(null);
-      setCodexLoadingModels(false);
+    if (!cliReady) {
+      setCliModels([]);
+      setCliModelsErr(null);
+      setCliLoadingModels(false);
       return;
     }
     let active = true;
-    setCodexLoadingModels(true);
-    setCodexModelsErr(null);
-    api.codexCliModels().then(
+    setCliLoadingModels(true);
+    setCliModelsErr(null);
+    const listModels = editing === "agy-cli" ? api.agyCliModels : api.codexCliModels;
+    listModels().then(
       (list) => {
         if (!active) return;
-        setCodexModels(list);
-        if (list.length === 0) setCodexModelsErr("No Codex models returned.");
+        setCliModels(list);
+        if (list.length === 0) setCliModelsErr("No models returned.");
       },
       (error) => {
         if (!active) return;
-        setCodexModels([]);
-        setCodexModelsErr(String(error));
+        setCliModels([]);
+        setCliModelsErr(String(error));
       },
     ).finally(() => {
-      if (active) setCodexLoadingModels(false);
+      if (active) setCliLoadingModels(false);
     });
     return () => { active = false; };
-  }, [codexReady, codexRefresh]);
+  }, [editing, cliReady, cliRefresh]);
 
   useEffect(() => {
     setKeyInput("");
@@ -201,17 +206,17 @@ export default function SettingsView() {
 
         <label htmlFor="provider-model">Model</label>
         <div className="model-row">
-          {isCodex ? (
+          {isCli ? (
             <select
               id="provider-model"
               value={cfg.model}
               onChange={(e) => s.updateProvider(editing, { model: e.target.value })}
             >
               <option value="">CLI default</option>
-              {cfg.model && !codexModels.some((model) => model.id === cfg.model) && (
+              {cfg.model && !cliModels.some((model) => model.id === cfg.model) && (
                 <option value={cfg.model}>{cfg.model} (Saved)</option>
               )}
-              {codexModels.map(({ id, displayName }) => (
+              {cliModels.map(({ id, displayName }) => (
                 <option key={id} value={id}>{displayName}</option>
               ))}
             </select>
@@ -232,8 +237,8 @@ export default function SettingsView() {
           <button
             type="button"
             className="ghost"
-            onClick={isCodex ? () => setCodexRefresh((current) => current + 1) : refreshModels}
-            disabled={modelLoading || (isCodex && !codexReady)}
+            onClick={isCli ? () => setCliRefresh((current) => current + 1) : refreshModels}
+            disabled={modelLoading || (isCli && !cliReady)}
             style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}
           >
             <Icon name="retry" size={14} className={modelLoading ? "spin" : undefined} /> Refresh
@@ -247,14 +252,14 @@ export default function SettingsView() {
           </>
         )}
 
-        {isCodex && (
+        {isCli && (
           <>
-            <label>Codex CLI</label>
+            <label>{PROVIDER_LABELS[editing]}</label>
             <div className="key-row">
-              <span role="status" className={cliStatus?.ok ? "ok-msg" : "hint"}>
-                {cliStatus?.text ?? "Checking CLI…"}
+              <span role="status" className={currentStatus?.ok ? "ok-msg" : "hint"}>
+                {currentStatus?.text ?? "Checking CLI…"}
               </span>
-              <button type="button" className="ghost" onClick={() => setCliCheck((current) => current + 1)} disabled={!cliStatus}>
+              <button type="button" className="ghost" onClick={() => setCliCheck((current) => current + 1)} disabled={!currentStatus}>
                 Check
               </button>
             </div>
@@ -299,7 +304,7 @@ export default function SettingsView() {
           </span>
         </div>
 
-        {!isCodex && (
+        {!isCli && (
           <>
             <label>Reasoning</label>
             <label className="chk settings-toggle">
@@ -314,7 +319,7 @@ export default function SettingsView() {
         )}
 
         <div className="test-row settings-test-row">
-          <button onClick={runTest} disabled={testing || (isCodex && !cliStatus?.ok)}>Test</button>
+          <button onClick={runTest} disabled={testing || (isCli && !cliReady)}>Test</button>
           {testing && <span className="hint">Testing</span>}
           {test && <span className={test.startsWith("✓") ? "ok-msg" : "error"}>{test}</span>}
         </div>
@@ -323,7 +328,7 @@ export default function SettingsView() {
       <details className="settings-section">
         <summary>Advanced</summary>
         <div className="field-grid settings-section-body">
-          {!isCodex && (
+          {!isCli && (
             <>
               <label>Base URL</label>
               <input
@@ -349,15 +354,15 @@ export default function SettingsView() {
             type="number"
             min="1"
             max="200"
-            value={isCodex ? cfg.batchSize ?? 20 : s.batchSize}
+            value={isCli ? cfg.batchSize ?? 20 : s.batchSize}
             onChange={(e) => {
               const batchSize = Number(e.target.value);
-              if (isCodex) s.updateProvider(editing, { batchSize });
+              if (isCli) s.updateProvider(editing, { batchSize });
               else s.setShared({ batchSize });
             }}
           />
 
-          {!isCodex && (
+          {!isCli && (
             <>
               <label>Parallel requests</label>
               <input

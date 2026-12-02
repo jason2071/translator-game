@@ -5,6 +5,8 @@
 //! The local [`codex_cli`] transport uses the user's existing CLI sign-in.
 
 pub mod anthropic;
+pub mod agy_cli;
+pub(crate) mod cli;
 pub mod codex_cli;
 pub mod gemini;
 pub mod openai;
@@ -61,7 +63,7 @@ pub struct BatchReq {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
-    /// "openai" | "openrouter" | "local" | "ollama" | "anthropic" | "gemini" | "codex-cli"
+    /// "openai" | "openrouter" | "local" | "ollama" | "anthropic" | "gemini" | "codex-cli" | "agy-cli"
     pub kind: String,
     pub base_url: Option<String>,
     pub model: String,
@@ -89,14 +91,14 @@ impl ProviderConfig {
     }
     pub fn batch_size(&self) -> usize {
         self.batch_size
-            .unwrap_or(if self.is_codex_cli() { 20 } else { 40 })
+            .unwrap_or(if self.is_cli() { 20 } else { 40 })
             .clamp(1, 200)
     }
     /// How many batches to keep in flight. Clamped to a sane range: 1 restores the
     /// old serial behaviour, and beyond ~16 a provider starts answering with 429s
     /// faster than the extra parallelism buys.
     pub fn concurrency(&self) -> usize {
-        if self.is_codex_cli() {
+        if self.is_cli() {
             return 1;
         }
         self.concurrency.unwrap_or(4).clamp(1, 16) as usize
@@ -110,10 +112,10 @@ impl ProviderConfig {
     }
     /// True if this provider needs an API key.
     pub fn needs_key(&self) -> bool {
-        self.kind != "local" && !self.is_codex_cli()
+        self.kind != "local" && !self.is_cli()
     }
-    pub fn is_codex_cli(&self) -> bool {
-        self.kind == "codex-cli"
+    pub fn is_cli(&self) -> bool {
+        matches!(self.kind.as_str(), "codex-cli" | "agy-cli")
     }
 }
 
@@ -374,6 +376,7 @@ pub fn make_provider_for_run(
         "anthropic" => Ok(Box::new(anthropic::Anthropic::new(cfg))),
         "gemini" => Ok(Box::new(gemini::Gemini::new(cfg))),
         "codex-cli" => Ok(Box::new(codex_cli::CodexCli::new(cancel)?)),
+        "agy-cli" => Ok(Box::new(agy_cli::AgyCli::new(cancel)?)),
         other => Err(anyhow!("unknown provider kind: {other}")),
     }
 }

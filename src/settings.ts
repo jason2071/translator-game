@@ -13,6 +13,7 @@ const KEY = "rpgtl.settings.v1";
 export const PROVIDER_LABELS: Record<ProviderKind, string> = {
   openai: "OpenAI",
   "codex-cli": "Codex CLI",
+  "agy-cli": "Antigravity CLI",
   openrouter: "OpenRouter",
   local: "Local (Ollama / LM Studio)",
   ollama: "Ollama Cloud",
@@ -24,6 +25,7 @@ export const PROVIDER_LABELS: Record<ProviderKind, string> = {
 export const PROVIDER_LABELS_SHORT: Record<ProviderKind, string> = {
   openai: "OpenAI",
   "codex-cli": "Codex CLI",
+  "agy-cli": "Antigravity CLI",
   openrouter: "OpenRouter",
   local: "Local",
   ollama: "Ollama",
@@ -37,6 +39,7 @@ export const PROVIDER_KINDS: ProviderKind[] = [
   "ollama",
   "openai",
   "codex-cli",
+  "agy-cli",
   "anthropic",
   "gemini",
   "openrouter",
@@ -45,6 +48,7 @@ export const PROVIDER_KINDS: ProviderKind[] = [
 const DEFAULTS: Record<ProviderKind, ProviderConfig> = {
   openai: { kind: "openai", model: "gpt-4o-mini", temperature: 0.3 },
   "codex-cli": { kind: "codex-cli", model: "", batchSize: 20 },
+  "agy-cli": { kind: "agy-cli", model: "", batchSize: 20 },
   openrouter: {
     kind: "openrouter",
     model: "openai/gpt-4o-mini",
@@ -65,6 +69,10 @@ const DEFAULTS: Record<ProviderKind, ProviderConfig> = {
   anthropic: { kind: "anthropic", model: "claude-sonnet-5", temperature: 0.3 },
   gemini: { kind: "gemini", model: "gemini-2.5-flash", temperature: 0.3 },
 };
+
+export function isCliProvider(kind: ProviderKind) {
+  return kind === "codex-cli" || kind === "agy-cli";
+}
 
 interface SettingsState {
   active: ProviderKind;
@@ -174,14 +182,15 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   configFor: (kind) => {
     const s = get();
+    const cli = isCliProvider(kind);
     return {
       ...s.providers[kind],
       tone: s.tone,
       systemPrompt: s.systemPrompt || undefined,
-      batchSize: kind === "codex-cli" ? s.providers[kind].batchSize : s.batchSize,
+      batchSize: cli ? s.providers[kind].batchSize : s.batchSize,
       rpm: s.rpm || undefined,
-      concurrency: kind === "codex-cli" ? 1 : s.concurrency,
-      thinking: kind === "codex-cli" ? undefined : s.thinking,
+      concurrency: cli ? 1 : s.concurrency,
+      thinking: cli ? undefined : s.thinking,
     };
   },
   activeConfig: () => get().configFor(get().active),
