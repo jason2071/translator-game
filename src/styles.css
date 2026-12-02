@@ -2166,23 +2166,6 @@ button.link {
 /* ============================================================
    Settings
    ============================================================ */
-.provider-tabs {
-  display: flex;
-  gap: 0.4rem;
-  flex-wrap: wrap;
-  margin-bottom: 1.2rem;
-}
-.provider-tabs .tab {
-  background: var(--panel2);
-  font-size: var(--fs-sm);
-  border-radius: var(--r-full);
-}
-.provider-tabs .tab.active {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accent-soft);
-  font-weight: 600;
-}
 .field-grid {
   display: grid;
   grid-template-columns: 160px 1fr;
@@ -2248,6 +2231,10 @@ button.link {
 .key-row input,
 .model-row input {
   flex: 1;
+}
+.model-row select {
+  flex: 1;
+  min-width: 0;
 }
 .models-hint {
   font-size: var(--fs-xs);

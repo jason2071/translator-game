@@ -147,6 +147,7 @@ pub fn mask_for(engine_id: &str, input: &str) -> Masked {
         // KiriKiri shares TyranoScript's KAG tag syntax, so it masks the same way.
         "tyrano" | "kirikiri" => mask_tyrano(input),
         "godot" => mask_godot(input),
+        "twine-sugarcube" => mask_twine(input),
         // GameCreator locale values use HTML spans plus the same placeholder
         // shapes as other JavaScript runtimes. Its U+0005 command payloads are
         // masked whole so a manual unit can never translate their internals.
@@ -172,6 +173,19 @@ pub fn mask_for(engine_id: &str, input: &str) -> Masked {
         "rpgmaker-mvmz" | "rpgmaker-hendrix" => mask_mvmz(input),
         _ => mask(input),
     }
+}
+
+fn mask_twine(input: &str) -> Masked {
+    let mut text = String::with_capacity(input.len());
+    let mut tokens = Vec::new();
+    let mut cursor = 0;
+    for variable in super::twine::variables(input) {
+        text.push_str(&input[cursor..variable.start()]);
+        push_token(&mut text, &mut tokens, variable.as_str());
+        cursor = variable.end();
+    }
+    text.push_str(&input[cursor..]);
+    Masked { text, tokens }
 }
 
 /// Strip every engine control code from `s`, leaving only the prose — [`mask_for`]

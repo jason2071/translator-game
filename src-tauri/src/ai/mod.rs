@@ -1,18 +1,18 @@
 //! AI translation layer.
 //!
-//! One [`TranslationProvider`] trait, six concrete providers behind it:
-//! OpenAI / OpenRouter / Local share the OpenAI-compatible chat API
-//! ([`openai`]); Claude ([`anthropic`]) and Gemini ([`gemini`]) have their own
-//! wire formats. All share the numbered-JSON batching in [`prompt`] so a batch
-//! response can be re-aligned to its inputs, and shared retry/backoff in
-//! [`retry`].
+//! Providers share the numbered-JSON batching in [`prompt`] so responses can
+//! be re-aligned to inputs. HTTP transports share retry/backoff in [`retry`].
+//! The local [`codex_cli`] transport uses the user's existing CLI sign-in.
 
 pub mod anthropic;
+pub mod codex_cli;
 pub mod gemini;
 pub mod openai;
 pub mod prompt;
 pub mod retry;
 pub mod validation;
+
+use std::sync::{atomic::AtomicBool, Arc};
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -61,7 +61,7 @@ pub struct BatchReq {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderConfig {
-    /// "openai" | "openrouter" | "local" | "ollama" | "anthropic" | "gemini"
+    /// "openai" | "openrouter" | "local" | "ollama" | "anthropic" | "gemini" | "codex-cli"
     pub kind: String,
     pub base_url: Option<String>,
     pub model: String,
@@ -88,12 +88,17 @@ impl ProviderConfig {
         self.max_tokens.unwrap_or(4096)
     }
     pub fn batch_size(&self) -> usize {
-        self.batch_size.unwrap_or(40).clamp(1, 200)
+        self.batch_size
+            .unwrap_or(if self.is_codex_cli() { 20 } else { 40 })
+            .clamp(1, 200)
     }
     /// How many batches to keep in flight. Clamped to a sane range: 1 restores the
     /// old serial behaviour, and beyond ~16 a provider starts answering with 429s
     /// faster than the extra parallelism buys.
     pub fn concurrency(&self) -> usize {
+        if self.is_codex_cli() {
+            return 1;
+        }
         self.concurrency.unwrap_or(4).clamp(1, 16) as usize
     }
     /// Minimum milliseconds between requests derived from the RPM throttle.
@@ -105,7 +110,10 @@ impl ProviderConfig {
     }
     /// True if this provider needs an API key.
     pub fn needs_key(&self) -> bool {
-        !matches!(self.kind.as_str(), "local")
+        self.kind != "local" && !self.is_codex_cli()
+    }
+    pub fn is_codex_cli(&self) -> bool {
+        self.kind == "codex-cli"
     }
 }
 
@@ -351,6 +359,13 @@ async fn ollama_tags(
 
 /// Build the concrete provider for a config.
 pub fn make_provider(cfg: &ProviderConfig) -> Result<Box<dyn TranslationProvider>> {
+    make_provider_for_run(cfg, None)
+}
+
+pub fn make_provider_for_run(
+    cfg: &ProviderConfig,
+    cancel: Option<Arc<AtomicBool>>,
+) -> Result<Box<dyn TranslationProvider>> {
     match cfg.kind.as_str() {
         "openai" => Ok(Box::new(openai::OpenAiCompat::openai(cfg))),
         "openrouter" => Ok(Box::new(openai::OpenAiCompat::openrouter(cfg))),
@@ -358,6 +373,7 @@ pub fn make_provider(cfg: &ProviderConfig) -> Result<Box<dyn TranslationProvider
         "ollama" => Ok(Box::new(openai::OpenAiCompat::ollama_cloud(cfg))),
         "anthropic" => Ok(Box::new(anthropic::Anthropic::new(cfg))),
         "gemini" => Ok(Box::new(gemini::Gemini::new(cfg))),
+        "codex-cli" => Ok(Box::new(codex_cli::CodexCli::new(cancel)?)),
         other => Err(anyhow!("unknown provider kind: {other}")),
     }
 }

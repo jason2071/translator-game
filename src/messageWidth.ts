@@ -1,3 +1,5 @@
+import { SUGARCUBE_VARIABLE } from "./codes";
+
 // Estimate how wide a message line renders in an RPGMaker message box and flag
 // lines that overflow. RPGMaker draws full-width (CJK) glyphs at ~2x the width
 // of half-width (Latin/Thai) ones, and combining marks (Thai vowels/tones)
@@ -19,6 +21,7 @@ const CODE_RE = /<\/?[A-Za-z][^>\n]*>|\\[A-Za-z]+(?:\[[^\]]*\])?|\\[^A-Za-z]|%\d
 const RENPY_CODE_RE = /\\.|\[[^[\]]+\]|(?<!\{)\{[^{}]*\}|⟦\d+⟧/g;
 // TyranoScript / KiriKiri KAG: [tags], backslash escapes.
 const TYRANO_CODE_RE = /\\.|\[[^\]]*\]|⟦\d+⟧/g;
+const SUGARCUBE_CODE_RE = new RegExp(`${SUGARCUBE_VARIABLE.source}|⟦\\d+⟧`, "g");
 // Godot: BBCode [tag], format braces, printf conversions, backslash escapes.
 const GODOT_CODE_RE = /\\.|\[[^\]]+\]|\{[^{}]+\}|%(?:\d+\$)?[-+0#]*\d*(?:\.\d+)?[sdifgeExXoc]|%%|⟦\d+⟧/g;
 // Lucky Live content JSON: HTML + JavaScript-style placeholders; mirrors the
@@ -41,6 +44,7 @@ function codeRe(engineId?: string | null): RegExp {
   if (engineId === "renpy") return RENPY_CODE_RE;
   if (engineId === "tyrano" || engineId === "kirikiri") return TYRANO_CODE_RE;
   if (engineId === "godot") return GODOT_CODE_RE;
+  if (engineId === "twine-sugarcube") return SUGARCUBE_CODE_RE;
   if (engineId === "luckylive") return WEB_JSON_CODE_RE;
   if (engineId === "forger-acod") return FORGER_CODE_RE;
   if (engineId === "ac-loctext") return AC_LOCTEXT_CODE_RE;

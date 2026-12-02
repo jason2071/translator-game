@@ -346,6 +346,26 @@ pub fn export_with_renpy_font_scale(
     }
     let applied: Vec<_> = units.iter().filter(|u| u.status.is_applied()).collect();
 
+    if eng.id() == "twine-sugarcube" {
+        ensure_writable(&[project.root.join(engine::twine::OUTPUT)])?;
+        let exported = engine::twine::export(&project.root, &units)?;
+        let note = if exported.is_some() {
+            format!(
+                "Open {} next to the original index.html to play. Delete it to remove the export.",
+                engine::twine::OUTPUT
+            )
+        } else {
+            "No changed translations to export.".to_string()
+        };
+        return Ok(ExportResult {
+            files_written: usize::from(exported.is_some()),
+            units_applied: exported.unwrap_or(0),
+            backup_dir: None,
+            note: Some(note),
+            warning: None,
+        });
+    }
+
     // Hendrix Localization: like Ren'Py, export is additive and not a plain
     // in-place splice. Append a Thai column to `game_messages.csv`, register the
     // language in the plugin (so it appears in the in-game menu), and embed the

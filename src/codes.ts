@@ -14,6 +14,8 @@ const RPGMAKER_RE = /<\/?[A-Za-z][^>\n]*>|\\[A-Za-z]+(?:\[[^\]]*\])?|\\[^A-Za-z]
 const RENPY_RE = /\\.|\[[^[\]]+\]|(?<!\{)\{[^{}]*\}/g;
 // TyranoScript / KiriKiri KAG: [tags] (inline and block) and backslash escapes.
 const TYRANO_RE = /\\.|\[[^\]]*\]/g;
+// SugarCube story and temporary variables, including property and index access.
+export const SUGARCUBE_VARIABLE = /(?<![A-Za-z0-9_$])[$_][A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[(?:[0-9]+|[$_][A-Za-z_$][A-Za-z0-9_$]*|"[^"\r\n]*"|'[^'\r\n]*')\])*/g;
 // Godot: BBCode [tag], String.format braces {0}/{name}, printf %s/%d/%.2f/%1$s,
 // and backslash escapes. (No space flag: "50% off" is prose, not `% o`.)
 const GODOT_RE = /\\.|\[[^\]]+\]|\{[^{}]+\}|%(?:\d+\$)?[-+0#]*\d*(?:\.\d+)?[sdifgeExXoc]|%%/g;
@@ -43,6 +45,7 @@ function codeRe(engineId?: string | null): RegExp {
   if (engineId === "renpy") return RENPY_RE;
   if (engineId === "tyrano" || engineId === "kirikiri") return TYRANO_RE;
   if (engineId === "godot") return GODOT_RE;
+  if (engineId === "twine-sugarcube") return SUGARCUBE_VARIABLE;
   if (engineId === "luckylive") return WEB_JSON_RE;
   if (engineId === "forger-acod") return FORGER_RE;
   if (engineId === "ac-loctext") return AC_LOCTEXT_RE;

@@ -30,6 +30,7 @@ pub mod renpy;
 pub mod renpy_tl;
 pub mod rpa;
 pub mod tyrano;
+pub mod twine;
 pub mod unrpyc;
 pub mod xunity;
 
@@ -205,6 +206,7 @@ pub fn engines() -> Vec<Box<dyn GameEngine>> {
         // Godot needs its own `project.godot` fingerprint, so it never overlaps
         // the others; order is immaterial.
         Box::new(godot::GodotEngine),
+        Box::new(twine::TwineEngine),
         // Lucky Live is an Electron shell whose loose web-game content lives in
         // `resources/gioco/content/girls/*/girl.json`; its schema fingerprint
         // keeps it from claiming unrelated Electron games.

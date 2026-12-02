@@ -18,6 +18,11 @@ pub fn glossary_term_directive() -> &'static str {
 
 /// Build the (system, user) message pair for a batch.
 pub fn build_messages(req: &BatchReq) -> (String, String) {
+    build_messages_with_format(req, "\nRespond with ONLY a JSON array, no prose, of objects \
+         {\"i\": <index>, \"t\": \"<translation>\"} — one per input item, same indices.")
+}
+
+pub(super) fn build_messages_with_format(req: &BatchReq, format: &str) -> (String, String) {
     let mut sys = String::new();
     let src = if req.source_lang.trim().eq_ignore_ascii_case("auto")
         || req.source_lang.trim().is_empty()
@@ -71,10 +76,7 @@ pub fn build_messages(req: &BatchReq) -> (String, String) {
         }
     }
 
-    sys.push_str(
-        "\nRespond with ONLY a JSON array, no prose, of objects \
-         {\"i\": <index>, \"t\": \"<translation>\"} — one per input item, same indices.",
-    );
+    sys.push_str(format);
     if req.thinking == Some(false) {
         sys.push_str(" Do not emit any reasoning or <think> blocks.");
     }

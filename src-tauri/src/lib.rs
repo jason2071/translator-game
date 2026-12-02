@@ -986,6 +986,26 @@ fn cancel_translation(state: tauri::State<AppState>) {
     state.cancel.store(true, Ordering::SeqCst);
 }
 
+fn stop_codex_run(
+    error: &anyhow::Error,
+    app: &tauri::AppHandle,
+    summary: &mut TranslateSummary,
+    last_error: &mut Option<String>,
+) -> bool {
+    use ai::codex_cli::Failure;
+    let Some(failure) = error.downcast_ref::<Failure>().filter(|f| f.stops_queue()) else {
+        return false;
+    };
+    if *failure == Failure::Cancelled {
+        summary.cancelled = true;
+    } else {
+        let message = failure.to_string();
+        let _ = app.emit("translate://error", &message);
+        *last_error = Some(message);
+    }
+    true
+}
+
 /// True if the target language is Chinese / Japanese / Korean — a CJK script whose
 /// font renders `「」『』…` natively, so we must NOT rewrite those to parens.
 /// Matches the picker's display names and the common ISO codes.
@@ -1299,7 +1319,8 @@ async fn translate_units(
         .map(|g| protect::mask_for(&g.code_engine, &g.source))
         .collect();
 
-    let provider = ai::make_provider(&config).map_err(|e| e.to_string())?;
+    let provider = ai::make_provider_for_run(&config, Some(state.cancel.clone()))
+        .map_err(|e| e.to_string())?;
     let client = state.http.clone();
     let tone = config.tone.clone().unwrap_or_else(|| "casual".into());
     // System-prompt extras, in order: the setting-era register directive, then this
@@ -1332,6 +1353,7 @@ async fn translate_units(
     };
     let batch_size = config.batch_size();
     let interval = config.min_interval_ms();
+    let is_codex = config.is_codex_cli();
 
     let mut batch_no = 0usize; // for the periodic WAL checkpoint below
     let mut last_error: Option<String> = None; // first transport-level failure
@@ -1388,7 +1410,12 @@ async fn translate_units(
             // rate. Request i simply may not start before start + i * interval.
             if interval > 0 {
                 let due = started + std::time::Duration::from_millis(interval * i as u64);
-                tokio::time::sleep_until(due).await;
+                tokio::select! {
+                    _ = ai::codex_cli::wait_for_cancel(is_codex.then_some(cancel.as_ref())) => {
+                        return (base, chunk, req, None);
+                    }
+                    _ = tokio::time::sleep_until(due) => {}
+                }
             }
             if cancel.load(Ordering::SeqCst) {
                 return (base, chunk, req, None);
@@ -1400,7 +1427,7 @@ async fn translate_units(
 
     let mut stream = futures::stream::iter(fetches).buffered(concurrency);
 
-    while let Some((base, chunk, req, res)) = stream.next().await {
+    'batches: while let Some((base, chunk, req, res)) = stream.next().await {
         let Some(res) = res else {
             summary.cancelled = true;
             break;
@@ -1425,6 +1452,9 @@ async fn translate_units(
                     .collect()
             }
             Err(e) => {
+                if stop_codex_run(&e, &app, &mut summary, &mut last_error) {
+                    break;
+                }
                 batch_error = Some(e.to_string());
                 let mut singles = Vec::with_capacity(chunk.len());
                 for j in 0..chunk.len() {
@@ -1455,6 +1485,9 @@ async fn translate_units(
                     let text = match r {
                         Some(Ok(mut v)) => v.pop().map(|t| ai::align_outer_whitespace(&src, &t)),
                         Some(Err(e)) => {
+                            if stop_codex_run(&e, &app, &mut summary, &mut last_error) {
+                                break 'batches;
+                            }
                             // Network down / HTTP 401 / 429 rate-limit, etc.
                             // Surface the first one live so the user isn't left
                             // watching a Run silently mark everything Failed.
@@ -1705,7 +1738,8 @@ async fn translate_texts(
         }
     };
 
-    let provider = ai::make_provider(&config).map_err(|e| e.to_string())?;
+    let provider = ai::make_provider_for_run(&config, Some(state.cancel.clone()))
+        .map_err(|e| e.to_string())?;
     let client = state.http.clone();
     let masks: Vec<protect::Masked> = texts
         .iter()
@@ -1739,7 +1773,13 @@ async fn translate_texts(
             break;
         }
         if interval > 0 && i > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(interval)).await;
+            tokio::select! {
+                _ = ai::codex_cli::wait_for_cancel(config.is_codex_cli().then_some(state.cancel.as_ref())) => {
+                    out.resize(total, None);
+                    break;
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(interval)) => {}
+            }
         }
         let req = BatchReq {
             items: vec![BatchItem {
@@ -1769,6 +1809,18 @@ async fn translate_texts(
                 .map(|t| ai::align_outer_whitespace(&masks[i].text, &t))
                 .and_then(|m| protect::restore(&m, &masks[i].tokens).ok()),
             Err(e) => {
+                if let Some(failure) = e
+                    .downcast_ref::<ai::codex_cli::Failure>()
+                    .filter(|f| f.stops_queue())
+                {
+                    if *failure != ai::codex_cli::Failure::Cancelled {
+                        let msg = failure.to_string();
+                        let _ = app.emit("translate://error", &msg);
+                        last_error = Some(msg);
+                    }
+                    out.resize(total, None);
+                    break;
+                }
                 // Surface the first failure the way a Run does. Without this the
                 // panel could only ever say "N terms failed" — a wrong model name
                 // or a dead endpoint looked identical to a model that answered
@@ -1873,10 +1925,18 @@ async fn test_provider(
         None
     };
     let provider = ai::make_provider(&config).map_err(|e| e.to_string())?;
+    let sample = if config.is_codex_cli() {
+        protect::mask_for("twine-sugarcube", "Welcome, $player.name!")
+    } else {
+        protect::Masked {
+            text: "Hello, world!".into(),
+            tokens: Vec::new(),
+        }
+    };
     let req = BatchReq {
         items: vec![BatchItem {
             id: 0,
-            text: "Hello, world!".into(),
+            text: sample.text,
             context: None,
             neighbors: None,
         }],
@@ -1898,7 +1958,25 @@ async fn test_provider(
         .translate_batch(&state.http, key.as_deref(), &req)
         .await
         .map_err(|e| e.to_string())?;
-    Ok(out.into_iter().next().unwrap_or_default())
+    let answer = out.into_iter().next().unwrap_or_default();
+    if config.is_codex_cli() {
+        protect::restore(&answer, &sample.tokens)
+            .map_err(|_| "Codex CLI changed a game control code in the test translation.".into())
+    } else {
+        Ok(answer)
+    }
+}
+
+#[tauri::command]
+async fn codex_cli_status() -> Result<ai::codex_cli::CliStatus, String> {
+    let cli = ai::codex_cli::CodexCli::new(None).map_err(|error| error.to_string())?;
+    cli.status().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn codex_cli_models() -> Result<Vec<ai::codex_cli::CliModel>, String> {
+    let cli = ai::codex_cli::CodexCli::new(None).map_err(|error| error.to_string())?;
+    cli.list_models().await.map_err(|error| error.to_string())
 }
 
 /// List the models a provider offers (e.g. Ollama's installed models).
@@ -2001,6 +2079,8 @@ pub fn run() {
             remember_texts,
             cancel_translation,
             test_provider,
+            codex_cli_status,
+            codex_cli_models,
             list_models,
             set_key,
             has_key,

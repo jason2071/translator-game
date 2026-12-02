@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type ProviderKind } from "../ipc";
+import { api, type CodexCliModel, type ProviderKind } from "../ipc";
 import { PROVIDER_LABELS, PROVIDER_KINDS, useSettings } from "../settings";
 
 const UPDATES_ENABLED = !import.meta.env.DEV;
@@ -20,10 +20,11 @@ const TRANSLATION_STYLES = [
 export default function SettingsView() {
   const s = useSettings();
   // Which provider this modal is *configuring* — independent of the active (Run)
-  // provider, and opened on it. Switching tabs here never changes the Run choice.
+  // provider, and opened on it. Changing this picker only changes which provider is edited.
   const [editing, setEditing] = useState<ProviderKind>(s.active);
   const cfg = s.providers[editing];
-  const needsKey = editing !== "local";
+  const isCodex = editing === "codex-cli";
+  const needsKey = editing !== "local" && !isCodex;
 
   const [keyInput, setKeyInput] = useState("");
   const [hasKey, setHasKey] = useState(false);
@@ -32,6 +33,60 @@ export default function SettingsView() {
   const [models, setModels] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsErr, setModelsErr] = useState<string | null>(null);
+  const [cliCheck, setCliCheck] = useState(0);
+  const [cliStatus, setCliStatus] = useState<{ text: string; ok: boolean } | null>(null);
+  const [codexModels, setCodexModels] = useState<CodexCliModel[]>([]);
+  const [codexRefresh, setCodexRefresh] = useState(0);
+  const [codexLoadingModels, setCodexLoadingModels] = useState(false);
+  const [codexModelsErr, setCodexModelsErr] = useState<string | null>(null);
+  const codexReady = isCodex && cliStatus?.ok === true;
+  const modelError = isCodex ? codexModelsErr : modelsErr;
+  const modelLoading = isCodex ? codexLoadingModels : loadingModels;
+
+  useEffect(() => {
+    setCliStatus(null);
+    if (!isCodex) return;
+    let active = true;
+    api.codexCliStatus().then(
+      ({ version, loggedIn }) => {
+        if (active) setCliStatus({
+          text: loggedIn ? `v${version} · Signed in` : `v${version} · Run codex login to sign in`,
+          ok: loggedIn,
+        });
+      },
+      (error) => {
+        if (active) setCliStatus({ text: String(error), ok: false });
+      },
+    );
+    return () => { active = false; };
+  }, [isCodex, cliCheck]);
+
+  useEffect(() => {
+    if (!codexReady) {
+      setCodexModels([]);
+      setCodexModelsErr(null);
+      setCodexLoadingModels(false);
+      return;
+    }
+    let active = true;
+    setCodexLoadingModels(true);
+    setCodexModelsErr(null);
+    api.codexCliModels().then(
+      (list) => {
+        if (!active) return;
+        setCodexModels(list);
+        if (list.length === 0) setCodexModelsErr("No Codex models returned.");
+      },
+      (error) => {
+        if (!active) return;
+        setCodexModels([]);
+        setCodexModelsErr(String(error));
+      },
+    ).finally(() => {
+      if (active) setCodexLoadingModels(false);
+    });
+    return () => { active = false; };
+  }, [codexReady, codexRefresh]);
 
   useEffect(() => {
     setKeyInput("");
@@ -132,44 +187,77 @@ export default function SettingsView() {
 
   return (
     <div className="settings">
-      <div className="provider-tabs">
-        {PROVIDER_KINDS.map((k) => (
-          <button
-            key={k}
-            className={k === editing ? "tab active" : "tab"}
-            onClick={() => setEditing(k)}
-          >
-            {PROVIDER_LABELS[k]}
-          </button>
-        ))}
-      </div>
-
       <div className="field-grid">
-        <label>Model</label>
+        <label htmlFor="settings-provider">Provider</label>
+        <select
+          id="settings-provider"
+          value={editing}
+          onChange={(e) => setEditing(e.target.value as ProviderKind)}
+        >
+          {PROVIDER_KINDS.map((kind) => (
+            <option key={kind} value={kind}>{PROVIDER_LABELS[kind]}</option>
+          ))}
+        </select>
+
+        <label htmlFor="provider-model">Model</label>
         <div className="model-row">
-          <input
-            list={models.length > 0 ? `models-${editing}` : undefined}
-            placeholder="model id"
-            value={cfg.model}
-            onChange={(e) => s.updateProvider(editing, { model: e.target.value })}
-          />
+          {isCodex ? (
+            <select
+              id="provider-model"
+              value={cfg.model}
+              onChange={(e) => s.updateProvider(editing, { model: e.target.value })}
+            >
+              <option value="">CLI default</option>
+              {cfg.model && !codexModels.some((model) => model.id === cfg.model) && (
+                <option value={cfg.model}>{cfg.model} (Saved)</option>
+              )}
+              {codexModels.map(({ id, displayName }) => (
+                <option key={id} value={id}>{displayName}</option>
+              ))}
+            </select>
+          ) : (
+            <>
+              <input
+                id="provider-model"
+                list={models.length > 0 ? `models-${editing}` : undefined}
+                placeholder="model id"
+                value={cfg.model}
+                onChange={(e) => s.updateProvider(editing, { model: e.target.value })}
+              />
+              <datalist id={`models-${editing}`}>
+                {models.map((m) => <option key={m} value={m} />)}
+              </datalist>
+            </>
+          )}
           <button
+            type="button"
             className="ghost"
-            onClick={refreshModels}
-            disabled={loadingModels}
+            onClick={isCodex ? () => setCodexRefresh((current) => current + 1) : refreshModels}
+            disabled={modelLoading || (isCodex && !codexReady)}
             style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}
           >
-            <Icon name="retry" size={14} className={loadingModels ? "spin" : undefined} /> Refresh
+            <Icon name="retry" size={14} className={modelLoading ? "spin" : undefined} /> Refresh
           </button>
-          <datalist id={`models-${editing}`}>
-            {models.map((m) => <option key={m} value={m} />)}
-          </datalist>
         </div>
 
-        {modelsErr && (
+        {modelError && (
           <>
             <span />
-            <span className="error models-hint">{modelsErr}</span>
+            <span className="error models-hint" role="status">{modelError}</span>
+          </>
+        )}
+
+        {isCodex && (
+          <>
+            <label>Codex CLI</label>
+            <div className="key-row">
+              <span role="status" className={cliStatus?.ok ? "ok-msg" : "hint"}>
+                {cliStatus?.text ?? "Checking CLI…"}
+              </span>
+              <button type="button" className="ghost" onClick={() => setCliCheck((current) => current + 1)} disabled={!cliStatus}>
+                Check
+              </button>
+            </div>
           </>
         )}
 
@@ -211,18 +299,22 @@ export default function SettingsView() {
           </span>
         </div>
 
-        <label>Reasoning</label>
-        <label className="chk settings-toggle">
-          <input
-            type="checkbox"
-            checked={s.thinking}
-            onChange={(e) => s.setShared({ thinking: e.target.checked })}
-          />
-          Enabled
-        </label>
+        {!isCodex && (
+          <>
+            <label>Reasoning</label>
+            <label className="chk settings-toggle">
+              <input
+                type="checkbox"
+                checked={s.thinking}
+                onChange={(e) => s.setShared({ thinking: e.target.checked })}
+              />
+              Enabled
+            </label>
+          </>
+        )}
 
         <div className="test-row settings-test-row">
-          <button onClick={runTest} disabled={testing}>Test</button>
+          <button onClick={runTest} disabled={testing || (isCodex && !cliStatus?.ok)}>Test</button>
           {testing && <span className="hint">Testing</span>}
           {test && <span className={test.startsWith("✓") ? "ok-msg" : "error"}>{test}</span>}
         </div>
@@ -231,40 +323,52 @@ export default function SettingsView() {
       <details className="settings-section">
         <summary>Advanced</summary>
         <div className="field-grid settings-section-body">
-          <label>Base URL</label>
-          <input
-            placeholder="Default"
-            value={cfg.baseUrl ?? ""}
-            onChange={(e) => s.updateProvider(editing, { baseUrl: e.target.value || undefined })}
-          />
+          {!isCodex && (
+            <>
+              <label>Base URL</label>
+              <input
+                placeholder="Default"
+                value={cfg.baseUrl ?? ""}
+                onChange={(e) => s.updateProvider(editing, { baseUrl: e.target.value || undefined })}
+              />
 
-          <label>Temperature</label>
-          <input
-            type="number"
-            step="0.1"
-            min="0"
-            max="2"
-            value={cfg.temperature ?? 0.3}
-            onChange={(e) => s.updateProvider(editing, { temperature: Number(e.target.value) })}
-          />
+              <label>Temperature</label>
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                max="2"
+                value={cfg.temperature ?? 0.3}
+                onChange={(e) => s.updateProvider(editing, { temperature: Number(e.target.value) })}
+              />
+            </>
+          )}
 
           <label>Batch size</label>
           <input
             type="number"
             min="1"
             max="200"
-            value={s.batchSize}
-            onChange={(e) => s.setShared({ batchSize: Number(e.target.value) })}
+            value={isCodex ? cfg.batchSize ?? 20 : s.batchSize}
+            onChange={(e) => {
+              const batchSize = Number(e.target.value);
+              if (isCodex) s.updateProvider(editing, { batchSize });
+              else s.setShared({ batchSize });
+            }}
           />
 
-          <label>Parallel requests</label>
-          <input
-            type="number"
-            min="1"
-            max="16"
-            value={s.concurrency}
-            onChange={(e) => s.setShared({ concurrency: Number(e.target.value) })}
-          />
+          {!isCodex && (
+            <>
+              <label>Parallel requests</label>
+              <input
+                type="number"
+                min="1"
+                max="16"
+                value={s.concurrency}
+                onChange={(e) => s.setShared({ concurrency: Number(e.target.value) })}
+              />
+            </>
+          )}
 
           <label>Rate limit</label>
           <input

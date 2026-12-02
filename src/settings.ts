@@ -12,6 +12,7 @@ const KEY = "rpgtl.settings.v1";
 
 export const PROVIDER_LABELS: Record<ProviderKind, string> = {
   openai: "OpenAI",
+  "codex-cli": "Codex CLI",
   openrouter: "OpenRouter",
   local: "Local (Ollama / LM Studio)",
   ollama: "Ollama Cloud",
@@ -22,6 +23,7 @@ export const PROVIDER_LABELS: Record<ProviderKind, string> = {
 /** Compact labels for tight spots (the Run toolbar); Settings keeps the full ones. */
 export const PROVIDER_LABELS_SHORT: Record<ProviderKind, string> = {
   openai: "OpenAI",
+  "codex-cli": "Codex CLI",
   openrouter: "OpenRouter",
   local: "Local",
   ollama: "Ollama",
@@ -34,6 +36,7 @@ export const PROVIDER_KINDS: ProviderKind[] = [
   "local",
   "ollama",
   "openai",
+  "codex-cli",
   "anthropic",
   "gemini",
   "openrouter",
@@ -41,6 +44,7 @@ export const PROVIDER_KINDS: ProviderKind[] = [
 
 const DEFAULTS: Record<ProviderKind, ProviderConfig> = {
   openai: { kind: "openai", model: "gpt-4o-mini", temperature: 0.3 },
+  "codex-cli": { kind: "codex-cli", model: "", batchSize: 20 },
   openrouter: {
     kind: "openrouter",
     model: "openai/gpt-4o-mini",
@@ -174,10 +178,10 @@ export const useSettings = create<SettingsState>((set, get) => ({
       ...s.providers[kind],
       tone: s.tone,
       systemPrompt: s.systemPrompt || undefined,
-      batchSize: s.batchSize,
+      batchSize: kind === "codex-cli" ? s.providers[kind].batchSize : s.batchSize,
       rpm: s.rpm || undefined,
-      concurrency: s.concurrency,
-      thinking: s.thinking,
+      concurrency: kind === "codex-cli" ? 1 : s.concurrency,
+      thinking: kind === "codex-cli" ? undefined : s.thinking,
     };
   },
   activeConfig: () => get().configFor(get().active),

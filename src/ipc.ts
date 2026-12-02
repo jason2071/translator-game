@@ -162,6 +162,7 @@ export type ProviderKind =
   | "openrouter"
   | "local"
   | "ollama"
+  | "codex-cli"
   | "anthropic"
   | "gemini";
 
@@ -178,6 +179,16 @@ export interface ProviderConfig {
   tone?: string;
   systemPrompt?: string;
   thinking?: boolean;
+}
+
+export interface CodexCliStatus {
+  version: string;
+  loggedIn: boolean;
+}
+
+export interface CodexCliModel {
+  id: string;
+  displayName: string;
 }
 
 export interface TranslateScope {
@@ -338,6 +349,8 @@ export const api = {
   cancelTranslation: () => invoke<void>("cancel_translation"),
   testProvider: (config: ProviderConfig) =>
     invoke<string>("test_provider", { config }),
+  codexCliStatus: () => invoke<CodexCliStatus>("codex_cli_status"),
+  codexCliModels: () => invoke<CodexCliModel[]>("codex_cli_models"),
   listModels: (config: ProviderConfig) =>
     invoke<string[]>("list_models", { config }),
 
