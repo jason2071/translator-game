@@ -23,6 +23,7 @@ graphify-out/
 
 # Rust / Tauri
 src-tauri/target/
+src-tauri/target-*/
 src-tauri/gen/
 
 # Temporary extracted and localized game assets used during manual QA.
