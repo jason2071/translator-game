@@ -300,7 +300,7 @@ export const useStore = create<AppStore>((set, get) => ({
       const up = byId.get(u.id);
       if (up) {
         changed = true;
-        return { ...u, translation: up.translation, status: up.status };
+        return { ...u, translation: up.status === "Failed" && up.translation === null ? u.translation : up.translation, status: up.status };
       }
       return u;
     });

@@ -144,13 +144,35 @@ impl TranslationProvider for OpenAiCompat {
             return Err(anyhow!("TranslateGemma requires one item per request"));
         }
         let (sys, mut user) = if translate_gemma {
-            let text = req.items[0].text.replace('⟦', "<RPGTL").replace('⟧', ">");
-            let instruction = if req.source_lang.trim().eq_ignore_ascii_case("auto")
-                || req.source_lang.trim().is_empty() {
-                format!("Translate to {}: {text}", req.target_lang)
+            let marker = regex::Regex::new(r"⟦([0-9]+)⟧").unwrap();
+            if regex::Regex::new(r"ZXQ[0-9]+QXZ")
+                .unwrap()
+                .is_match(&req.items[0].text)
+            {
+                return Err(anyhow!("Source contains a reserved placeholder"));
+            }
+            let text = marker.replace_all(&req.items[0].text, "ZXQ${1}QXZ");
+            if text.contains("<start_of_turn>") || text.contains("<end_of_turn>") {
+                return Err(anyhow!("Source contains a model control token"));
+            }
+            let source = if req.source_lang.trim().eq_ignore_ascii_case("auto")
+                || req.source_lang.trim().is_empty()
+            {
+                "text".to_string()
             } else {
-                format!("Translate from {} to {}: {text}", req.source_lang, req.target_lang)
+                format!("{} text", req.source_lang)
             };
+            let target = &req.target_lang;
+            let pronoun = if super::validation::is_thai_target(target) {
+                match req.items[0].context.as_deref() {
+                    Some("male") => "The speaker is male; use ผม if a first-person pronoun is needed.",
+                    Some("female") => "The speaker is female; use ฉัน if a first-person pronoun is needed.",
+                    _ => "If the speaker gender is unknown, omit the first-person pronoun when natural; otherwise use ฉัน.",
+                }
+            } else {
+                ""
+            };
+            let instruction = format!("<start_of_turn>user\nYou are a professional translator. Translate into natural {target}, selecting exactly one phrasing. Never provide alternatives or use slashes. Preserve placeholders exactly. {pronoun} Produce only the {target} translation. Please translate the following {source} into {target}:\n\n\n{text}<end_of_turn>\n<start_of_turn>model\n");
             (String::new(), instruction)
         } else {
             build_messages(req)
@@ -189,7 +211,15 @@ impl TranslationProvider for OpenAiCompat {
             return Err(anyhow!("Ollama Cloud returned no chat content"));
         }
 
-        let url = format!("{}/chat/completions", self.base);
+        let url = format!(
+            "{}/{}",
+            self.base,
+            if translate_gemma {
+                "completions"
+            } else {
+                "chat/completions"
+            }
+        );
         let mut body = json!({
             "model": req.model,
             "messages": [
@@ -200,11 +230,11 @@ impl TranslationProvider for OpenAiCompat {
             "max_tokens": req.max_tokens,
         });
         if translate_gemma {
-            body["messages"] = json!([{ "role": "user", "content": user }]);
+            body = json!({ "model": req.model, "prompt": user, "temperature": req.temperature, "max_tokens": req.max_tokens });
         }
         // `think` is an Ollama extension; only send it to Local so strict cloud
         // APIs (OpenAI) don't 400 on an unknown field.
-        if self.is_local {
+        if self.is_local && !translate_gemma {
             if let Some(think) = req.thinking {
                 body["think"] = json!(think);
                 if !think {
@@ -242,7 +272,12 @@ impl TranslationProvider for OpenAiCompat {
             if status.is_success() {
                 let v: serde_json::Value =
                     serde_json::from_str(&text).map_err(|e| CallError::Fatal(e.into()))?;
-                v["choices"][0]["message"]["content"]
+                let content = if translate_gemma {
+                    &v["choices"][0]["text"]
+                } else {
+                    &v["choices"][0]["message"]["content"]
+                };
+                content
                     .as_str()
                     .map(str::to_string)
                     .ok_or_else(|| CallError::Fatal(anyhow!("unexpected response: {text}")))
@@ -255,7 +290,7 @@ impl TranslationProvider for OpenAiCompat {
         .await?;
 
         let content = if translate_gemma {
-            let marker = regex::Regex::new(r"<RPGTL([0-9]+)>").unwrap();
+            let marker = regex::Regex::new(r"ZXQ([0-9]+)QXZ").unwrap();
             marker.replace_all(&content, "⟦$1⟧").into_owned()
         } else {
             content
@@ -373,7 +408,7 @@ mod tests {
             use std::io::Write;
             let (mut stream, _) = listener.accept().unwrap();
             let request = read_request(&mut stream);
-            let body = r#"{"choices":[{"message":{"content":"สวัสดี <RPGTL0>!"}}]}"#;
+            let body = r#"{"choices":[{"text":"สวัสดี ZXQ0QXZ!"}]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
             request
         });
@@ -405,11 +440,10 @@ mod tests {
         let captured = server.join().unwrap();
         let body: serde_json::Value =
             serde_json::from_str(captured.split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
-        assert_eq!(
-            body["messages"][0]["content"],
-            "Translate from English to Thai: Hello, <RPGTL0>!"
-        );
+        assert!(captured.starts_with("POST /v1/completions "));
+        let prompt = body["prompt"].as_str().unwrap();
+        assert!(prompt.contains("translate the following English text into Thai"));
+        assert!(prompt.contains("Hello, ZXQ0QXZ!<end_of_turn>"));
     }
     use crate::ai::ProviderConfig;
     use std::io::{Read, Write};

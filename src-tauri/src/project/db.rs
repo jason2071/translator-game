@@ -106,7 +106,7 @@ fn register_connection_functions(conn: &Connection) -> rusqlite::Result<()> {
             let grammar = crate::ai::validation::grammar_for_context(&engine, context.as_deref());
             Ok(translation.as_deref().is_some_and(|text| {
                 crate::engine::protect::codes_match(grammar, &source, text)
-                    && crate::ai::validation::accepts(grammar, &target, text)
+                    && crate::ai::validation::accepts_for_source(grammar, &target, &source, text)
             }))
         },
     )
@@ -759,7 +759,7 @@ pub fn tm_upsert(conn: &Connection, source: &str, translation: &str) -> Result<(
     ).optional()?;
     let grammar = crate::ai::validation::grammar_for_context(&engine, context.as_deref());
     if !crate::engine::protect::codes_match(grammar, source, translation)
-        || !crate::ai::validation::accepts(grammar, &target, translation)
+        || !crate::ai::validation::accepts_for_source(grammar, &target, source, translation)
     {
         return Ok(());
     }
@@ -1860,6 +1860,27 @@ mod tests {
         init_schema(&conn).unwrap();
         insert_units(&mut conn, units).unwrap();
         conn
+    }
+
+    #[test]
+    fn translation_memory_rejects_added_translator_notes() {
+        let mut conn = mem_db(&[unit(
+            "index.html",
+            "0:10",
+            "Bye moron...",
+            Status::Untranslated,
+        )]);
+        set_meta(&conn, "engine_id", "twine-sugarcube").unwrap();
+        set_meta(&conn, "target_lang", "Thai").unwrap();
+        let invalid = "ลาไปนะ... (หรือ อาจจะแปลว่าออกไปซะ)";
+        tm_upsert(&conn, "Bye moron...", invalid).unwrap();
+        assert!(tm_lookup(&conn, "Bye moron...").unwrap().is_none());
+        conn.execute(
+            "INSERT INTO tm(source, translation, hits) VALUES (?1, ?2, 0)",
+            params!["Bye moron...", invalid],
+        )
+        .unwrap();
+        assert_eq!(apply_tm(&mut conn).unwrap(), 0);
     }
 
     fn unit(file: &str, ptr: &str, source: &str, status: Status) -> TransUnit {

@@ -5,7 +5,7 @@
 use crate::engine::protect;
 use crate::model::TransUnit;
 
-pub const WRONG_LANGUAGE: &str = "Wrong target language: expected Thai translation";
+pub const WRONG_LANGUAGE: &str = "Invalid translation: wrong language or unwanted text";
 
 pub fn is_thai_target(target: &str) -> bool {
     let target = target.trim().to_lowercase();
@@ -29,6 +29,37 @@ pub fn grammar_for_context<'a>(engine: &'a str, context: Option<&str>) -> &'a st
 pub fn accepts_masked(target: &str, text: &str) -> bool {
     if !is_thai_target(target) {
         return true;
+    }
+    let lower = text.to_lowercase();
+    if [
+        "แปลเป็นภาษาไทย",
+        "แปลภาษาไทย",
+        "แปลเป็นไทย",
+        "translate to thai",
+        "translate into thai",
+        "translates to:",
+        "in thai:",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        return false;
+    }
+    if text.lines().count() > 1
+        && text.chars().any(|c| ('\u{0e01}'..='\u{0e5b}').contains(&c))
+        && text.lines().any(|line| {
+            let words: Vec<_> = line
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|word| !word.is_empty())
+                .collect();
+            !line.chars().any(|c| ('\u{0e01}'..='\u{0e5b}').contains(&c))
+                && words.len() >= 3
+                && words
+                    .iter()
+                    .any(|word| word.as_bytes()[0].is_ascii_lowercase())
+        })
+    {
+        return false;
     }
     if text.chars().any(|c| {
         matches!(c,
@@ -58,6 +89,27 @@ pub fn accepts_masked(target: &str, text: &str) -> bool {
 
 pub fn accepts(grammar: &str, target: &str, text: &str) -> bool {
     !is_thai_target(target) || accepts_masked(target, &protect::mask_for(grammar, text).text)
+}
+
+pub fn accepts_for_source(grammar: &str, target: &str, source: &str, text: &str) -> bool {
+    if !accepts(grammar, target, text) || !is_thai_target(target) {
+        return !is_thai_target(target);
+    }
+    let source = protect::strip_codes(grammar, source);
+    let text = protect::strip_codes(grammar, text);
+    if !source.contains(['(', '（']) {
+        static NOTE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+        let note = NOTE.get_or_init(|| {
+            regex::Regex::new(r"(?i)[(（]\s*(?:หรือ\s*)?(?:อาจ(?:จะ)?แปลว่า|แปลได้(?:ว่า)?|ขึ้นอยู่กับบริบท|คำแปล(?:ทางเลือก)?|หมายเหตุ(?:จากผู้แปล)?|คำทักทายอื่น|alternative translation|translator'?s? note|depending on context)").unwrap()
+        });
+        if note.is_match(&text) {
+            return false;
+        }
+    }
+    if text.matches('/').count() > source.matches('/').count() {
+        return false;
+    }
+    !(source.matches('/').count() == 0 && text.contains("หรือว่าคุณสบายดีไหม"))
 }
 
 #[cfg(test)]
@@ -117,5 +169,84 @@ mod tests {
         for text in ["John Smith", "HP", "100%", "สวัสดี Alice", "_charPam.name"] {
             assert!(accepts("twine-sugarcube", "Thai", text), "{text}");
         }
+    }
+
+    #[test]
+    fn rejects_ai_instructions_and_echoed_source() {
+        for text in [
+            "แปลเป็นภาษาไทย: สระว่ายน้ำ",
+            "New Cassy bonus scene (แปลเป็นภาษาไทย)",
+            "Translate to Thai: ตี",
+            "I can see that... translates to: ฉันเห็น",
+            "Thank you for doing this...\nขอบคุณ",
+        ] {
+            assert!(!accepts("twine-sugarcube", "Thai", text), "{text}");
+        }
+        for text in [
+            "สวัสดี _charPam.name",
+            "สำหรับ Confined Lover Tier และสูงกว่า",
+            "HP\nพลังชีวิต",
+        ] {
+            assert!(accepts("twine-sugarcube", "Thai", text), "{text}");
+        }
+    }
+
+    #[test]
+    fn rejects_added_alternatives_and_preserves_source_slashes_and_codes() {
+        for text in ["ครับ/ค่ะ ผม/ดิฉัน", "ขอบคุณ/", "สวัสดี... หรือว่าคุณสบายดีไหม?"]
+        {
+            assert!(!accepts_for_source(
+                "twine-sugarcube",
+                "Thai",
+                "What's up?",
+                text
+            ));
+        }
+        assert!(accepts_for_source(
+            "twine-sugarcube",
+            "Thai",
+            "Yes/No",
+            "ใช่/ไม่"
+        ));
+        assert!(accepts_for_source(
+            "renpy",
+            "Thai",
+            "Hi [file/path]",
+            "สวัสดี [file/path]"
+        ));
+        assert!(accepts_for_source(
+            "twine-sugarcube",
+            "English",
+            "Hi",
+            "he/she"
+        ));
+    }
+
+    #[test]
+    fn rejects_added_translator_notes_but_keeps_source_parentheses() {
+        for text in [
+            "ลาไปนะ... (หรือ อาจจะแปลว่า\"ออกไปซะ\")",
+            "สวัสดี (ขึ้นอยู่กับบริบท)",
+            "สวัสดี (alternative translation: hello)",
+        ] {
+            assert!(!accepts_for_source(
+                "twine-sugarcube",
+                "Thai",
+                "Bye moron...",
+                text
+            ));
+        }
+        assert!(accepts_for_source(
+            "twine-sugarcube",
+            "Thai",
+            "Hello (depending on context)",
+            "สวัสดี (ขึ้นอยู่กับบริบท)"
+        ));
+        assert!(accepts_for_source(
+            "twine-sugarcube",
+            "Thai",
+            "Hello _name",
+            "สวัสดี _name"
+        ));
     }
 }

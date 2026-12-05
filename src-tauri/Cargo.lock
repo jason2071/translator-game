@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "game-translator"
-version = "0.19.18"
+version = "0.19.19"
 dependencies = [
  "anyhow",
  "async-trait",

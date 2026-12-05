@@ -1025,6 +1025,36 @@ fn is_thai_lang(lang: &str) -> bool {
     l == "th" || l.starts_with("th-") || l.contains("thai")
 }
 
+fn translategemma_speaker_gender(
+    speaker: Option<&str>,
+    characters: &[(String, String)],
+) -> Option<String> {
+    speaker.and_then(|speaker| {
+        characters
+            .iter()
+            .find(|(name, _)| name == speaker)
+            .map(|(_, gender)| ai::prompt::norm_gender(gender))
+            .filter(|gender| *gender != "neutral")
+            .map(str::to_owned)
+    })
+}
+
+fn remove_paired_polite_particles(text: &str) -> String {
+    let cleaned = text
+        .replace("ครับ/ค่ะ", "")
+        .replace("ค่ะ/ครับ", "")
+        .replace("ครับ/คะ", "")
+        .replace("คะ/ครับ", "");
+    if cleaned
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .is_empty()
+    {
+        text.to_string()
+    } else {
+        cleaned
+    }
+}
+
 /// Whether a model's "translation" is actually an asset path it echoed instead of
 /// translating — e.g. a weak local model returning
 /// `images/Week 12/.../sc w12beach s078a.jpg` for a line of dialogue. Such a value
@@ -1202,7 +1232,7 @@ async fn translate_units(
                     // Drop it so the unit goes to the AI instead.
                     .filter(|tm| {
                         protect::codes_match(&g.code_engine, &g.source, tm)
-                            && ai::validation::accepts(&g.code_engine, &target_lang, tm)
+                            && ai::validation::accepts_for_source(&g.code_engine, &target_lang, &g.source, tm)
                             // Same rule as the AI path: a path in the translation is
                             // only suspect when the source has none.
                             && !(looks_like_asset_path(tm) && !looks_like_asset_path(&g.source))
@@ -1378,6 +1408,8 @@ async fn translate_units(
     };
 
     let mut fetches = Vec::with_capacity(chunks.len());
+    let translate_gemma =
+        config.kind == "local" && config.model.to_ascii_lowercase().contains("translategemma");
     for (i, &(base, chunk)) in chunks.iter().enumerate() {
         let items: Vec<BatchItem> = chunk
             .iter()
@@ -1385,7 +1417,11 @@ async fn translate_units(
             .map(|(j, g)| BatchItem {
                 id: (base + j) as i64,
                 text: masks[base + j].text.clone(),
-                context: g.context.clone(),
+                context: if translate_gemma {
+                    translategemma_speaker_gender(g.context.as_deref(), &characters)
+                } else {
+                    g.context.clone()
+                },
                 neighbors: g.neighbors.clone(),
             })
             .collect();
@@ -1528,8 +1564,20 @@ async fn translate_units(
         let mut failures: Vec<FailedUnit> = Vec::new();
         for (j, (g, res)) in chunk.iter().zip(results.into_iter()).enumerate() {
             let reason = match res {
-                Some(m) => match protect::restore(&m, &masks[base + j].tokens) {
-                    Ok(t) if !ai::validation::accepts(&g.code_engine, &target_lang, &t) => {
+                Some(m) => match protect::restore(&m, &masks[base + j].tokens).map(|text| {
+                    if !polite_particles && is_thai_lang(&target_lang) && !g.source.contains('/') {
+                        return remove_paired_polite_particles(&text);
+                    }
+                    text
+                }) {
+                    Ok(t)
+                        if !ai::validation::accepts_for_source(
+                            &g.code_engine,
+                            &target_lang,
+                            &g.source,
+                            &t,
+                        ) =>
+                    {
                         ai::validation::WRONG_LANGUAGE.to_string()
                     }
                     // Restore succeeded, but a weak model can still *add* codes it
@@ -1832,7 +1880,7 @@ async fn translate_texts(
             }
         };
         let restored = restored.filter(|text| {
-            if ai::validation::accepts(&engine_id, &target_lang, text) {
+            if ai::validation::accepts_for_source(&engine_id, &target_lang, &texts[i], text) {
                 true
             } else {
                 if last_error.is_none() {
@@ -1895,7 +1943,7 @@ fn remember_texts(
     for (source, translation) in &items {
         if source.is_empty()
             || translation.is_empty()
-            || !ai::validation::accepts(&proj.engine_id, &target, translation)
+            || !ai::validation::accepts_for_source(&proj.engine_id, &target, source, translation)
         {
             continue;
         }
@@ -1990,7 +2038,9 @@ async fn opencode_cli_version() -> Result<String, String> {
 #[tauri::command]
 async fn opencode_cli_models(refresh: bool) -> Result<Vec<ai::cli::CliModel>, String> {
     let cli = ai::opencode_cli::OpenCodeCli::new(None).map_err(|error| error.to_string())?;
-    cli.list_models(refresh).await.map_err(|error| error.to_string())
+    cli.list_models(refresh)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// List the models a provider offers (e.g. Ollama's installed models).
@@ -2116,6 +2166,41 @@ mod tests {
         project::db,
     };
     use rusqlite::Connection;
+
+    #[test]
+    fn translategemma_uses_only_the_known_speakers_gender() {
+        let cast = vec![
+            ("Alice".into(), "female".into()),
+            ("Bob".into(), "male".into()),
+            ("Narrator".into(), "neutral".into()),
+        ];
+        assert_eq!(
+            super::translategemma_speaker_gender(Some("Alice"), &cast).as_deref(),
+            Some("female")
+        );
+        assert_eq!(
+            super::translategemma_speaker_gender(Some("Bob"), &cast).as_deref(),
+            Some("male")
+        );
+        assert_eq!(
+            super::translategemma_speaker_gender(Some("Narrator"), &cast),
+            None
+        );
+        assert_eq!(
+            super::translategemma_speaker_gender(Some("Unknown"), &cast),
+            None
+        );
+        assert_eq!(super::translategemma_speaker_gender(None, &cast), None);
+    }
+
+    #[test]
+    fn paired_politeness_does_not_leave_a_slash_or_empty_answer() {
+        assert_eq!(
+            super::remove_paired_polite_particles("สวัสดีครับ/ค่ะ..."),
+            "สวัสดี..."
+        );
+        assert_eq!(super::remove_paired_polite_particles("ครับ/ค่ะ"), "ครับ/ค่ะ");
+    }
 
     #[test]
     fn visible_characters_omits_stale_scenario_keys() {

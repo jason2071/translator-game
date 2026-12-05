@@ -301,8 +301,7 @@ pub fn era_directive(era: &str, target_lang: &str) -> Option<String> {
 /// True when `target_lang` names Thai (the app's primary target), so era pronoun
 /// hints apply. Matches the English name or the Thai endonym.
 fn is_thai(target_lang: &str) -> bool {
-    let t = target_lang.trim().to_lowercase();
-    t.contains("thai") || target_lang.contains("ไทย")
+    super::validation::is_thai_target(target_lang)
 }
 
 /// Normalize a stored/model gender string to one of "male" | "female" | "neutral".
@@ -333,6 +332,7 @@ pub fn gender_directive(
     if !is_thai(target_lang) {
         return None;
     }
+    let unknown = " When the speaker or gender is unknown, omit the first-person pronoun when the meaning remains clear; otherwise use ฉัน. Follow known speaker information and context.";
     if !particles {
         // Worth sending even with no gendered speaker at all — the ban stands on
         // its own, and the pronoun map is a bonus when the cast is known.
@@ -355,6 +355,7 @@ pub fn gender_directive(
             s.push_str(&listed.join(", "));
             s.push('.');
         }
+        s.push_str(unknown);
         return Some(s);
     }
     let listed: Vec<String> = chars
@@ -364,7 +365,7 @@ pub fn gender_directive(
         .collect();
     // Only worth sending if at least one speaker is actually gendered.
     if !chars.iter().any(|(_, g)| norm_gender(g) != "neutral") {
-        return None;
+        return Some(unknown.trim_start().to_string());
     }
     Some(format!(
         "Thai sentence-final politeness particles and first-person pronouns are gendered by \
@@ -373,8 +374,8 @@ pub fn gender_directive(
          - male speaker → final particle ครับ, first-person ผม\n\
          - neutral or unlisted speaker → no gendered final particle (a neutral ending); do not \
          add ครับ or ค่ะ\n\
-         Never put a male particle on a female speaker's line or vice-versa. Speaker genders: {}.",
-        listed.join(", ")
+         Never put a male particle on a female speaker's line or vice-versa. Speaker genders: {}.{}",
+        listed.join(", "), unknown
     ))
 }
 
@@ -1000,6 +1001,10 @@ mod tests {
         // With no gendered speaker the ban still stands (nothing to list, that's all).
         let bare = gender_directive(&[], "Thai", false).unwrap();
         assert!(bare.contains("Do NOT use"));
+        assert!(bare.contains("otherwise use ฉัน"));
+        assert!(gender_directive(&[], "th-TH", false)
+            .unwrap()
+            .contains("otherwise use ฉัน"));
         assert!(!bare.contains("Speaker genders"), "nothing to list: {bare}");
 
         // Still Thai-only.
@@ -1025,8 +1030,14 @@ mod tests {
         // Non-Thai target → gendered particles don't apply, nothing added.
         assert!(gender_directive(&chars, "English", true).is_none());
         // All-neutral (or empty) map → nothing worth sending.
-        assert!(gender_directive(&[("N".into(), "neutral".into())], "Thai", true).is_none());
-        assert!(gender_directive(&[], "Thai", true).is_none());
+        assert!(
+            gender_directive(&[("N".into(), "neutral".into())], "Thai", true)
+                .unwrap()
+                .contains("otherwise use ฉัน")
+        );
+        assert!(gender_directive(&[], "Thai", true)
+            .unwrap()
+            .contains("otherwise use ฉัน"));
     }
 
     #[test]
