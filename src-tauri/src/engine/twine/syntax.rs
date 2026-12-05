@@ -1,6 +1,6 @@
 //! Locate literal player text while preserving passage metadata and SugarCube code.
 
-use std::{ops::Range, sync::OnceLock};
+use std::{collections::HashSet, ops::Range, sync::OnceLock};
 
 use anyhow::{ensure, Result};
 use html_escape::{decode_html_entities, encode_text};
@@ -15,6 +15,9 @@ pub(super) struct Span {
     pub speaker: Option<String>,
     pub kind: UnitKind,
     quote: Option<u8>,
+    /// The text sits in a hex-escaped JS literal from the story's user script,
+    /// so exports must re-escape it the same way instead of writing plain text.
+    js_hex: bool,
     wiki_label: bool,
     implicit_target: Option<String>,
 }
@@ -32,6 +35,25 @@ impl Span {
         actual.sort_unstable();
         ensure!(expected == actual, "SugarCube variables changed");
         ensure!(!translation.contains('\0'), "translation contains NUL");
+        if self.js_hex {
+            // Match the obfuscated script's `\xNN`/`\uNNNN` style so a
+            // source-to-source export stays byte-identical.
+            let mut escaped = String::with_capacity(translation.len() * 6);
+            for ch in translation.chars() {
+                let mut code = ch as u32;
+                if code <= 0x7f {
+                    escaped.push_str(&format!("\\x{code:02x}"));
+                } else if code <= 0xffff {
+                    escaped.push_str(&format!("\\u{code:04x}"));
+                } else {
+                    code -= 0x10000;
+                    let high = 0xd800 + (code >> 10);
+                    let low = 0xdc00 + (code & 0x3ff);
+                    escaped.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
+                }
+            }
+            return Ok(escaped);
+        }
         let mut result = String::new();
         if self.wiki_label {
             ensure!(
@@ -143,10 +165,30 @@ pub(super) fn extract(data: &str) -> Vec<Span> {
             spans: &mut spans,
             assigned: Vec::new(),
             pending: Vec::new(),
+            deferred: Vec::new(),
             resolved: Vec::new(),
         };
         scanner.scan(0..text.len(), UnitKind::Dialogue, None);
         scanner.flush_assignments();
+    }
+    // Tweego keeps the game's custom code beside the passages; UI and greeting
+    // strings live in `text/twine-javascript` literals, invisible to the passage
+    // scan above.
+    static USER_SCRIPT: OnceLock<Regex> = OnceLock::new();
+    let user_script = USER_SCRIPT.get_or_init(|| {
+        RegexBuilder::new(
+            r#"<script\b[^>]*\btype\s*=\s*(?:"text/twine-javascript"|'text/twine-javascript')[^>]*>(.*?)</script\s*>"#,
+        )
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
+        .build()
+        .unwrap()
+    });
+    for capture in user_script.captures_iter(data) {
+        if let Some(body) = capture.get(1) {
+            let known: HashSet<String> = spans.iter().map(|span| span.source.clone()).collect();
+            extract_script(data, body.start()..body.end(), &known, &mut spans);
+        }
     }
     // A `<<quest NAME>>` title lives at the earlier `<<set NAME = "…">>`, so the
     // spans are emitted out of document order; inject needs them ascending.
@@ -177,6 +219,184 @@ fn decode_passage(raw: &str) -> (String, Vec<usize>) {
     (decoded, offsets)
 }
 
+/// Scan a `text/twine-javascript` block for display text. i18n markup is found
+/// inside string literals; a literal whose whole text matches a passage unit is
+/// display text too (the JS fallback for `translateKey` and the locale
+/// dictionary), even without markup. The obfuscated build stores each string as
+/// `\xNN`/`\uNNNN` escapes, so literals are decoded before matching and ranges
+/// map back to the escaped bytes.
+fn extract_script(
+    data: &str,
+    range: Range<usize>,
+    known: &HashSet<String>,
+    spans: &mut Vec<Span>,
+) {
+    static OPEN: OnceLock<Regex> = OnceLock::new();
+    static CLOSE: OnceLock<Regex> = OnceLock::new();
+    let open = OPEN.get_or_init(|| {
+        Regex::new(r#"(?is)<span\b[^>]*?data-i18n-key\s*=\s*(?:"[^"]*"|'[^']*')[^>]*>"#)
+            .unwrap()
+    });
+    let close = CLOSE.get_or_init(|| Regex::new(r"(?i)</span\s*>").unwrap());
+    let script = &data[range.clone()];
+    let bytes = script.as_bytes();
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        match bytes[cursor] {
+            quote @ (b'\'' | b'"' | b'`') => {
+                let Some(end) = quote_end(bytes, cursor, bytes.len(), quote) else {
+                    cursor += 1;
+                    continue;
+                };
+                let raw_range = cursor + 1..end;
+                let (text, map) = decode_js_literal(&script[raw_range.clone()]);
+                let base = range.start + raw_range.start;
+                if text.trim() == text
+                    && text.contains(' ')
+                    && text.chars().count() >= 8
+                    && known.contains(&text)
+                    && !is_object_key(bytes, end)
+                {
+                    let (first_raw, _) = map[0];
+                    let (last_raw, last_len) = map[map.len() - 1];
+                    let span = base + first_raw..base + last_raw + last_len;
+                    if !spans.iter().any(|known| known.range == span) {
+                        spans.push(Span {
+                            range: span,
+                            source: text.clone(),
+                            passage: "Story JavaScript".to_owned(),
+                            speaker: None,
+                            kind: UnitKind::Dialogue,
+                            quote: None,
+                            js_hex: true,
+                            wiki_label: false,
+                            implicit_target: None,
+                        });
+                    }
+                }
+                scan_js_markup(&text, &map, base, open, close, spans);
+                cursor = end + 1;
+            }
+            _ => cursor += 1,
+        }
+    }
+}
+
+/// The literal is an object key, not display text.
+fn is_object_key(bytes: &[u8], end: usize) -> bool {
+    let mut cursor = end + 1;
+    while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+        cursor += 1;
+    }
+    bytes.get(cursor) == Some(&b':')
+}
+
+fn scan_js_markup(
+    text: &str,
+    map: &[(usize, usize)],
+    base: usize,
+    open: &Regex,
+    close: &Regex,
+    spans: &mut Vec<Span>,
+) {
+    let mut cursor = 0;
+    while let Some(tag) = open.find_at(text, cursor) {
+        let Some(end) = close.find_at(text, tag.end()) else {
+            return;
+        };
+        let inner = &text[tag.end()..end.start()];
+        let trimmed = inner.trim();
+        if !trimmed.is_empty() && trimmed.chars().any(char::is_alphabetic) {
+            let lead = inner.len() - inner.trim_start().len();
+            let first = text[..tag.end() + lead].chars().count();
+            let last = first + trimmed.chars().count() - 1;
+            let (raw_start, _) = map[first];
+            let (raw_last, raw_len) = map[last];
+            let span = base + raw_start..base + raw_last + raw_len;
+            if !spans.iter().any(|known| known.range == span) {
+                spans.push(Span {
+                    range: span,
+                    source: decode_html_entities(trimmed).into_owned(),
+                    passage: "Story JavaScript".to_owned(),
+                    speaker: None,
+                    kind: UnitKind::Choice,
+                    quote: None,
+                    js_hex: true,
+                    wiki_label: false,
+                    implicit_target: None,
+                });
+            }
+        }
+        cursor = end.end();
+    }
+}
+
+/// Decode a JS string literal while remembering where each character came from.
+fn decode_js_literal(raw: &str) -> (String, Vec<(usize, usize)>) {
+    let bytes = raw.as_bytes();
+    let mut text = String::with_capacity(raw.len());
+    let mut map = Vec::with_capacity(raw.len());
+    let mut cursor = 0;
+    while cursor < bytes.len() {
+        let (ch, len) = if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
+            let escape = bytes[cursor + 1];
+            let simple = match escape {
+                b'n' => Some('\n'),
+                b'r' => Some('\r'),
+                b't' => Some('\t'),
+                b'b' => Some('\u{8}'),
+                b'f' => Some('\u{c}'),
+                b'v' => Some('\u{b}'),
+                b'0' => Some('\0'),
+                b'\\' => Some('\\'),
+                b'\'' => Some('\''),
+                b'"' => Some('"'),
+                b'/' => Some('/'),
+                _ => None,
+            };
+            if let Some(ch) = simple {
+                (ch, 2)
+            } else if escape == b'x' && cursor + 3 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[cursor + 2..cursor + 4]).ok();
+                match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                    Some(value) => (value as char, 4),
+                    None => ('x', 2),
+                }
+            } else if escape == b'u' && cursor + 5 < bytes.len() {
+                let hex = std::str::from_utf8(&bytes[cursor + 2..cursor + 6]).ok();
+                match hex.and_then(|hex| u16::from_str_radix(hex, 16).ok()) {
+                    Some(high) if (0xd800..0xdc00).contains(&high) => {
+                        let low = bytes
+                            .get(cursor + 6..cursor + 8)
+                            .filter(|_| bytes.get(cursor + 6) == Some(&b'\\'))
+                            .filter(|_| bytes.get(cursor + 7) == Some(&b'u'))
+                            .and_then(|_| std::str::from_utf8(&bytes[cursor + 8..cursor + 10]).ok())
+                            .and_then(|hex| u16::from_str_radix(hex, 16).ok())
+                            .filter(|low| (0xdc00..0xe000).contains(low));
+                        match low.and_then(|low| char::from_u32(
+                            0x10000 + (((high - 0xd800) as u32) << 10) + (low - 0xdc00) as u32,
+                        )) {
+                            Some(ch) => (ch, 12),
+                            None => ('\u{fffd}', 6),
+                        }
+                    }
+                    Some(value) => (char::from_u32(value as u32).unwrap_or('\u{fffd}'), 6),
+                    None => ('u', 2),
+                }
+            } else {
+                (escape as char, 2)
+            }
+        } else {
+            let ch = raw[cursor..].chars().next().unwrap_or('\u{fffd}');
+            (ch, ch.len_utf8())
+        };
+        text.push(ch);
+        map.push((cursor, len));
+        cursor += len;
+    }
+    (text, map)
+}
+
 struct Scanner<'a> {
     text: &'a str,
     offsets: &'a [usize],
@@ -189,6 +409,10 @@ struct Scanner<'a> {
     /// Every literal assignment in this passage, newest last. Custom menus read
     /// them through `_options`/`<<run>>` helpers, so nothing else points at them.
     pending: Vec<(Range<usize>, u8)>,
+    /// Inner text of i18n spans found inside string literals (`<<set>>` objects,
+    /// `<<run>>` wiki strings, `<<script>>` blocks). Emitted after the scan so a
+    /// recognised macro keeps its own unit kind for the same text.
+    deferred: Vec<(Range<usize>, u8)>,
     /// Literals already emitted through `assigned`, so repeated references to the
     /// same variable do not create duplicate units.
     resolved: Vec<Range<usize>>,
@@ -221,10 +445,16 @@ impl Scanner<'_> {
                         .unwrap_or(macro_text.len());
                     let name = &macro_text[..name_end];
                     if name.eq_ignore_ascii_case("script") {
-                        raw_close
+                        let block_end = raw_close
                             .find_iter(&text[end + 2..])
                             .find(|m| m.as_str().starts_with("<<"))
-                            .map_or(range.end, |m| end + 2 + m.end())
+                            .map_or(range.end, |m| end + 2 + m.end());
+                        // Dialogs are built from JS strings; the i18n spans in
+                        // them are still display text.
+                        if quote.is_none() {
+                            self.i18n_literals(end + 2..block_end);
+                        }
+                        block_end
                     } else {
                         if quote.is_none() {
                             self.macro_text(start + 2 + name_end..end, name);
@@ -262,13 +492,17 @@ impl Scanner<'_> {
                         name.to_ascii_lowercase().as_str(),
                         "script" | "style" | "textarea"
                     ) {
-                        raw_close
+                        let block_end = raw_close
                             .captures_iter(&text[end + 1..])
                             .find(|m| {
                                 m.get(1)
                                     .is_some_and(|m| m.as_str().eq_ignore_ascii_case(name))
                             })
-                            .map_or(range.end, |m| end + 1 + m.get(0).unwrap().end())
+                            .map_or(range.end, |m| end + 1 + m.get(0).unwrap().end());
+                        if quote.is_none() && name.eq_ignore_ascii_case("script") {
+                            self.i18n_literals(end + 1..block_end);
+                        }
+                        block_end
                     } else {
                         end + 1
                     }
@@ -282,7 +516,17 @@ impl Scanner<'_> {
     fn macro_text(&mut self, range: Range<usize>, name: &str) {
         // `<<set _title = "text">>` holds text only when a `quest` shows it.
         if name.eq_ignore_ascii_case("set") {
-            self.set_assignment(range);
+            self.set_assignment(range.clone());
+            // Item names, button labels and trivia entries live in object and
+            // array literals, which no assignment tracker sees.
+            self.i18n_literals(range);
+            return;
+        }
+        // `<<run _options.push(' …')>>` parks wiki markup in a JS string that
+        // the game renders later; the i18n spans inside are the display text.
+        if name.eq_ignore_ascii_case("run") {
+            self.i18n_literals(range.clone());
+            self.translate_key_literals(range);
             return;
         }
         // `<<quest "title" "hint" "bonus">>` shows both string arguments in the
@@ -295,7 +539,7 @@ impl Scanner<'_> {
         let kind = match name {
             "npcLine" | "mcLine" | "maleLine" | "femaleLine" | "mcThinking" => UnitKind::Dialogue,
             "notification" | "warningText" | "infoText" => UnitKind::Message,
-            "collapsiblePanel" => UnitKind::Title,
+            "collapsiblePanel" | "collapsiblePanel2" | "collapsiblePanel3" => UnitKind::Title,
             "link" | "button" | "linkappend" | "linkprepend" | "linkreplace" | "mcci" | "ci"
             | "lrs" | "mclrs" | "mLink" | "locationButton" => UnitKind::Choice,
             _ => return,
@@ -472,6 +716,100 @@ impl Scanner<'_> {
             self.resolved.push(literal.clone());
             self.scan(literal, UnitKind::Dialogue, Some(quote));
         }
+        for (literal, quote) in std::mem::take(&mut self.deferred) {
+            self.scan(literal, UnitKind::Dialogue, Some(quote));
+        }
+    }
+
+    /// Register the text inside i18n markup held in string literals. Game code
+    /// keeps display strings in `<<set>>` objects, `<<run>>` wiki strings and
+    /// `<<script>>` dialogs, so the enclosing macro is the only pointer to them.
+    fn i18n_literals(&mut self, range: Range<usize>) {
+        let bytes = self.text.as_bytes();
+        let mut cursor = range.start;
+        while cursor < range.end {
+            match bytes[cursor] {
+                quote @ (b'"' | b'\'') => {
+                    let Some(end) = quote_end(bytes, cursor, range.end, quote) else {
+                        return;
+                    };
+                    self.i18n_spans(cursor + 1..end, quote);
+                    cursor = end + 1;
+                }
+                _ => cursor += 1,
+            }
+        }
+    }
+
+    /// Go straight to the `data-i18n-key` span inside one literal. The literal
+    /// may be wiki markup (`<<npcLine "…">>`), which the quote-aware scanner
+    /// would otherwise skip as code.
+    fn i18n_spans(&mut self, range: Range<usize>, quote: u8) {
+        static CLOSE: OnceLock<Regex> = OnceLock::new();
+        let close = CLOSE.get_or_init(|| Regex::new(r"(?i)</span\s*>").unwrap());
+        let text = self.text;
+        let mut cursor = range.start;
+        while cursor < range.end {
+            let Some(open) = text[cursor..range.end].find("<span") else {
+                return;
+            };
+            let open = cursor + open;
+            let Some(tag_end) = quoted_end(text, open + 5, ">", false) else {
+                return;
+            };
+            if !text[open..tag_end].contains("data-i18n-key") {
+                cursor = tag_end + 1;
+                continue;
+            }
+            let Some(close) = close.find_at(text, tag_end + 1) else {
+                return;
+            };
+            if close.start() >= range.end {
+                return;
+            }
+            self.deferred.push((tag_end + 1..close.start(), quote));
+            cursor = close.end();
+        }
+    }
+
+    /// `setup.translateKey("key", "fallback")` shows the fallback when the
+    /// current locale has no entry. That literal is the visible text, so it is
+    /// text even though it sits inside a `<<run>>` expression.
+    fn translate_key_literals(&mut self, range: Range<usize>) {
+        let text = self.text;
+        let mut cursor = range.start;
+        while let Some(found) = text[cursor..range.end].find("translateKey") {
+            let mut arg = skip_whitespace(text, cursor + found + 12, range.end);
+            if text.as_bytes().get(arg) != Some(&b'(') {
+                cursor = arg;
+                continue;
+            }
+            arg = skip_whitespace(text, arg + 1, range.end);
+            let after_first = match text.as_bytes().get(arg).copied() {
+                Some(quote @ (b'"' | b'\'')) => {
+                    let Some(end) = quote_end(self.text.as_bytes(), arg, range.end, quote) else {
+                        return;
+                    };
+                    end + 1
+                }
+                _ => skip_arg(text, arg, range.end),
+            };
+            arg = skip_whitespace(text, after_first, range.end);
+            if text.as_bytes().get(arg) != Some(&b',') {
+                cursor = arg;
+                continue;
+            }
+            arg = skip_whitespace(text, arg + 1, range.end);
+            let Some(quote @ (b'"' | b'\'')) = text.as_bytes().get(arg).copied() else {
+                cursor = arg;
+                continue;
+            };
+            let Some(end) = quote_end(self.text.as_bytes(), arg, range.end, quote) else {
+                return;
+            };
+            self.scan(arg + 1..end, UnitKind::Message, Some(quote));
+            cursor = end + 1;
+        }
     }
 
     fn quest_arg(&mut self, range: Range<usize>, quote: u8, arg: usize) {
@@ -557,13 +895,18 @@ impl Scanner<'_> {
         if !has_text {
             return;
         }
+        let range = self.base + self.offsets[start]..self.base + self.offsets[end];
+        if self.spans.iter().any(|span| span.range == range) {
+            return;
+        }
         self.spans.push(Span {
-            range: self.base + self.offsets[start]..self.base + self.offsets[end],
+            range,
             source,
             passage: self.name.to_owned(),
             speaker: None,
             kind,
             quote,
+            js_hex: false,
             wiki_label,
             implicit_target,
         });

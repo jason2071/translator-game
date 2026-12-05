@@ -11,6 +11,8 @@ use tempfile::{tempdir, TempDir};
 const BODY: &str = r#"
 <style>span { color: red; }</style>
 <script type="text/twine-javascript">var message = "Never edit JS";</script>
+<script type="text/twine-javascript">var greet = '\x3cspan data-i18n-key=\x27mc.look\x27\x3e\x47\x6f\x6f\x64\x20\x6d\x6f\x72\x6e\x69\x6e\x67\x3c/span\x3e';</script>
+<script type="text/twine-javascript">var save = '\x47\x61\x6d\x65\x20\x73\x61\x76\x65\x64';</script>
 <tw-passagedata pid="1" name="Start" tags="">
 &lt;&lt;set $player.name to "Keep the name"&gt;&gt;
 &lt;&lt;script&gt;&gt;Engine.play("Keep the code");&lt;&lt;/script&gt;&gt;
@@ -37,6 +39,12 @@ const BODY: &str = r#"
 &lt;&lt;set _menu = "&lt;span data-i18n-key='menu.kiss'&gt;Kiss her&lt;/span&gt;"&gt;&gt;
 &lt;&lt;run _options.push({title: _menu})&gt;&gt;
 &lt;&lt;set _style = "plain-css"&gt;&gt;
+&lt;&lt;set _shop = { name: "&lt;span data-i18n-key='item.soap'&gt;Emergency soap&lt;/span&gt;", desc: "&lt;span data-i18n-key='item.soap.desc'&gt;Clean up fast&lt;/span&gt;" }&gt;&gt;
+&lt;&lt;run _options.push(' &lt;&lt;npcLine "&lt;span data-i18n-key=\'chat.mad\'&gt;Stay away&lt;/span&gt;"&gt;&gt; ')&gt;&gt;
+&lt;&lt;collapsiblePanel2 "Hints"&gt;&gt;
+&lt;&lt;collapsiblePanel3 "Hint"&gt;&gt;
+&lt;&lt;script&gt;&gt;Dialog.setup("&lt;span data-i18n-key='ui.notebook'&gt;Notebook&lt;/span&gt;");&lt;&lt;/script&gt;&gt;
+&lt;&lt;run setup.translateKey("ui.gamesaved", "Game saved")&gt;&gt;
 [[Take the stairs-&gt;Hall][$step to 1]] [[Hall]]
 </tw-passagedata>
 <tw-passagedata pid="2" name="Hall" tags="widget">Keep the widget unchanged</tw-passagedata>
@@ -90,7 +98,7 @@ fn roundtrip_identity() {
         let eng = engine::detect(dir.path()).unwrap();
         assert_eq!(eng.id(), "twine-sugarcube");
         let mut units = eng.extract(dir.path(), &ExtractOpts::default()).unwrap();
-        assert_eq!(units.len(), 17);
+        assert_eq!(units.len(), 26);
         for unit in &mut units {
             unit.translation = Some(unit.source.clone());
             unit.status = Status::Draft;
@@ -130,6 +138,8 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
                 .map(|unit| (unit.source.as_str(), unit.kind))
                 .collect::<Vec<_>>(),
             [
+                ("Good morning", UnitKind::Choice),
+                ("Game saved", UnitKind::Dialogue),
                 ("Hello, $player.name & friends!", UnitKind::Dialogue),
                 ("She said \"hello\".", UnitKind::Dialogue),
                 ("How are you?", UnitKind::Dialogue),
@@ -145,6 +155,13 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
                 ("New item available", UnitKind::Message),
                 ("How do I save?", UnitKind::Title),
                 ("Kiss her", UnitKind::Dialogue),
+                ("Emergency soap", UnitKind::Dialogue),
+                ("Clean up fast", UnitKind::Dialogue),
+                ("Stay away", UnitKind::Dialogue),
+                ("Hints", UnitKind::Title),
+                ("Hint", UnitKind::Title),
+                ("Notebook", UnitKind::Dialogue),
+                ("Game saved", UnitKind::Message),
                 ("Take the stairs", UnitKind::Choice),
                 ("Hall", UnitKind::Choice),
             ]
@@ -164,11 +181,21 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
             translation(&units, "Open the door", "เปิดประตู"),
             translation(&units, "Take the stairs", "ขึ้นบันได"),
             translation(&units, "Hall", "โถง"),
+            translation(&units, "Good morning", "อรุณสวัสดิ์"),
+            translation(&units, "Game saved", "บันทึกแล้ว"),
         ];
         assert_eq!(
             engine::twine::export(dir.path(), &changes).unwrap(),
-            Some(5)
+            Some(7)
         );
+        let thai = "อรุณสวัสดิ์"
+            .chars()
+            .map(|ch| format!("\\u{:04x}", ch as u32))
+            .collect::<String>();
+        let saved = "บันทึกแล้ว"
+            .chars()
+            .map(|ch| format!("\\u{:04x}", ch as u32))
+            .collect::<String>();
         let output = fs::read_to_string(dir.path().join(OUTPUT)).unwrap();
         assert!(output.ends_with("uninstall the translation. -->"));
         assert_eq!(
@@ -185,6 +212,11 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
             .replace("Open the door", "เปิดประตู")
             .replace("Take the stairs", "ขึ้นบันได")
             .replace("[[Hall]]", "[[โถง|Hall]]")
+            .replace(
+                r"\x47\x6f\x6f\x64\x20\x6d\x6f\x72\x6e\x69\x6e\x67",
+                &thai,
+            )
+            .replace(r"\x47\x61\x6d\x65\x20\x73\x61\x76\x65\x64", &saved)
         );
     }
 }
