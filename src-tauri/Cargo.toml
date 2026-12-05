@@ -39,6 +39,8 @@ base64 = "0.22"
 html-escape = "0.2"
 lz-str = "0.2.1"
 regex = "1"
+# Multi-pattern search over the decoded user script (already in the tree via regex).
+aho-corasick = "1"
 # Ren'Py translation identifiers are an MD5 of the say statements' code.
 md5 = "0.7"
 # Unpack Ren'Py `.rpa` archives (zlib-compressed pickle index) to recover the

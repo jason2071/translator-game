@@ -167,6 +167,7 @@ pub(super) fn extract(data: &str) -> Vec<Span> {
             pending: Vec::new(),
             deferred: Vec::new(),
             resolved: Vec::new(),
+            seen: HashSet::new(),
         };
         scanner.scan(0..text.len(), UnitKind::Dialogue, None);
         scanner.flush_assignments();
@@ -174,26 +175,38 @@ pub(super) fn extract(data: &str) -> Vec<Span> {
     // Tweego keeps the game's custom code beside the passages; UI and greeting
     // strings live in `text/twine-javascript` literals, invisible to the passage
     // scan above.
-    static USER_SCRIPT: OnceLock<Regex> = OnceLock::new();
-    let user_script = USER_SCRIPT.get_or_init(|| {
-        RegexBuilder::new(
-            r#"<script\b[^>]*\btype\s*=\s*(?:"text/twine-javascript"|'text/twine-javascript')[^>]*>(.*?)</script\s*>"#,
-        )
-        .case_insensitive(true)
-        .dot_matches_new_line(true)
-        .build()
-        .unwrap()
-    });
-    for capture in user_script.captures_iter(data) {
-        if let Some(body) = capture.get(1) {
-            let known: HashSet<String> = spans.iter().map(|span| span.source.clone()).collect();
-            extract_script(data, body.start()..body.end(), &known, &mut spans);
-        }
-    }
+    let known: HashSet<String> = spans.iter().map(|span| span.source.clone()).collect();
+    extract_scripts(data, &known, &mut spans);
     // A `<<quest NAME>>` title lives at the earlier `<<set NAME = "…">>`, so the
     // spans are emitted out of document order; inject needs them ascending.
     spans.sort_by_key(|span| span.range.start);
     spans
+}
+
+/// Walk `<script>` tags in the story body. Plain string search keeps this off
+/// the regex engine, which is slow over a multi-megabyte obfuscated script.
+fn extract_scripts(data: &str, known: &HashSet<String>, spans: &mut Vec<Span>) {
+    let mut cursor = 0;
+    while let Some(found) = data[cursor..].find("<script") {
+        let start = cursor + found;
+        let Some(rel) = data[start..].find('>') else {
+            return;
+        };
+        let open_end = start + rel;
+        let attrs = &data[start + "<script".len()..open_end];
+        let Some(rel) = data[open_end + 1..].find("</script") else {
+            cursor = open_end + 1;
+            continue;
+        };
+        let body_end = open_end + 1 + rel;
+        if attrs
+            .to_ascii_lowercase()
+            .contains("text/twine-javascript")
+        {
+            extract_script(data, open_end + 1..body_end, known, spans);
+        }
+        cursor = body_end + "</script".len();
+    }
 }
 
 /// Map the decoded byte boundaries back to the source, including HTML entities.
@@ -223,8 +236,9 @@ fn decode_passage(raw: &str) -> (String, Vec<usize>) {
 /// inside string literals; a literal whose whole text matches a passage unit is
 /// display text too (the JS fallback for `translateKey` and the locale
 /// dictionary), even without markup. The obfuscated build stores each string as
-/// `\xNN`/`\uNNNN` escapes, so literals are decoded before matching and ranges
-/// map back to the escaped bytes.
+/// `\xNN`/`\uNNNN` escapes, so the block is decoded once and every match maps
+/// back to the escaped bytes. Matching decoded text instead of pairing quotes
+/// avoids regex literals and comments swallowing real strings.
 fn extract_script(
     data: &str,
     range: Range<usize>,
@@ -239,47 +253,71 @@ fn extract_script(
     });
     let close = CLOSE.get_or_init(|| Regex::new(r"(?i)</span\s*>").unwrap());
     let script = &data[range.clone()];
-    let bytes = script.as_bytes();
-    let mut cursor = 0;
-    while cursor < bytes.len() {
-        match bytes[cursor] {
-            quote @ (b'\'' | b'"' | b'`') => {
-                let Some(end) = quote_end(bytes, cursor, bytes.len(), quote) else {
-                    cursor += 1;
-                    continue;
-                };
-                let raw_range = cursor + 1..end;
-                let (text, map) = decode_js_literal(&script[raw_range.clone()]);
-                let base = range.start + raw_range.start;
-                if text.trim() == text
-                    && text.contains(' ')
-                    && text.chars().count() >= 8
-                    && known.contains(&text)
-                    && !is_object_key(bytes, end)
-                {
-                    let (first_raw, _) = map[0];
-                    let (last_raw, last_len) = map[map.len() - 1];
-                    let span = base + first_raw..base + last_raw + last_len;
-                    if !spans.iter().any(|known| known.range == span) {
-                        spans.push(Span {
-                            range: span,
-                            source: text.clone(),
-                            passage: "Story JavaScript".to_owned(),
-                            speaker: None,
-                            kind: UnitKind::Dialogue,
-                            quote: None,
-                            js_hex: true,
-                            wiki_label: false,
-                            implicit_target: None,
-                        });
-                    }
+    let (text, map) = decode_js_literal(script);
+    scan_js_markup(script, &text, &map, range.start, open, close, spans);
+
+    // Strings that are display text without markup: translateKey fallbacks and
+    // locale values. Only whole literals qualify, so a phrase inside a longer
+    // string or a code identifier cannot match.
+    let mut sources: Vec<&str> = known
+        .iter()
+        .filter(|source| source.contains(' ') && source.chars().count() >= 8)
+        .map(String::as_str)
+        .collect();
+    sources.sort_unstable();
+    if !sources.is_empty() {
+        let matcher = aho_corasick::AhoCorasick::builder()
+            .match_kind(aho_corasick::MatchKind::Standard)
+            .build(&sources)
+            .unwrap();
+        for found in matcher.find_overlapping_iter(&text) {
+            let start = found.start();
+            let end = found.end();
+            let (raw_start, _) = map[start];
+            let (raw_last, raw_len) = map[end - 1];
+            let raw_end = raw_last + raw_len;
+            if is_literal_bounds(script, raw_start, raw_end)
+                && !is_object_key(script.as_bytes(), raw_end)
+            {
+                let span = range.start + raw_start..range.start + raw_end;
+                if !spans.iter().any(|known| known.range == span) {
+                    spans.push(Span {
+                        range: span,
+                        source: text[start..end].to_owned(),
+                        passage: "Story JavaScript".to_owned(),
+                        speaker: None,
+                        kind: UnitKind::Dialogue,
+                        quote: None,
+                        js_hex: true,
+                        wiki_label: false,
+                        implicit_target: None,
+                    });
                 }
-                scan_js_markup(&text, &map, base, open, close, spans);
-                cursor = end + 1;
             }
-            _ => cursor += 1,
         }
     }
+}
+
+/// True when `raw_start..raw_end` is exactly a quoted JS literal's content: a
+/// quote immediately before and the same quote immediately after.
+fn is_literal_bounds(script: &str, raw_start: usize, raw_end: usize) -> bool {
+    if raw_start == 0 || raw_end >= script.len() {
+        return false;
+    }
+    let bytes = script.as_bytes();
+    let quote = bytes[raw_start - 1];
+    if !matches!(quote, b'\'' | b'"' | b'`') || bytes[raw_end] != quote {
+        return false;
+    }
+    // An odd run of backslashes means the quote is escaped content, not a
+    // delimiter.
+    let mut slashes = 0;
+    let mut at = raw_start - 1;
+    while at > 0 && bytes[at - 1] == b'\\' {
+        slashes += 1;
+        at -= 1;
+    }
+    slashes % 2 == 0
 }
 
 /// The literal is an object key, not display text.
@@ -292,6 +330,7 @@ fn is_object_key(bytes: &[u8], end: usize) -> bool {
 }
 
 fn scan_js_markup(
+    script: &str,
     text: &str,
     map: &[(usize, usize)],
     base: usize,
@@ -308,11 +347,20 @@ fn scan_js_markup(
         let trimmed = inner.trim();
         if !trimmed.is_empty() && trimmed.chars().any(char::is_alphabetic) {
             let lead = inner.len() - inner.trim_start().len();
-            let first = text[..tag.end() + lead].chars().count();
-            let last = first + trimmed.chars().count() - 1;
+            let trail = inner.len() - inner.trim_end().len();
+            let first = tag.end() + lead;
+            let last = end.start() - trail;
             let (raw_start, _) = map[first];
-            let (raw_last, raw_len) = map[last];
-            let span = base + raw_start..base + raw_last + raw_len;
+            let (raw_last, raw_len) = map[last - 1];
+            let raw_end = raw_last + raw_len;
+            let raw = &script[raw_start..raw_end];
+            // Markup split across two concatenated literals would put a quote in
+            // the middle of the range; the game escapes those inside one string.
+            if raw.contains(['\'', '"']) {
+                cursor = end.end();
+                continue;
+            }
+            let span = base + raw_start..base + raw_end;
             if !spans.iter().any(|known| known.range == span) {
                 spans.push(Span {
                     range: span,
@@ -331,7 +379,7 @@ fn scan_js_markup(
     }
 }
 
-/// Decode a JS string literal while remembering where each character came from.
+/// Decode a JS string literal while remembering the raw byte span of each byte.
 fn decode_js_literal(raw: &str) -> (String, Vec<(usize, usize)>) {
     let bytes = raw.as_bytes();
     let mut text = String::with_capacity(raw.len());
@@ -357,22 +405,43 @@ fn decode_js_literal(raw: &str) -> (String, Vec<(usize, usize)>) {
             if let Some(ch) = simple {
                 (ch, 2)
             } else if escape == b'x' && cursor + 3 < bytes.len() {
-                let hex = std::str::from_utf8(&bytes[cursor + 2..cursor + 4]).ok();
-                match hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
-                    Some(value) => (value as char, 4),
-                    None => ('x', 2),
+                match (hex_value(bytes[cursor + 2]), hex_value(bytes[cursor + 3])) {
+                    (Some(high), Some(low)) => (((high << 4 | low) as u8) as char, 4),
+                    _ => ('x', 2),
                 }
             } else if escape == b'u' && cursor + 5 < bytes.len() {
-                let hex = std::str::from_utf8(&bytes[cursor + 2..cursor + 6]).ok();
-                match hex.and_then(|hex| u16::from_str_radix(hex, 16).ok()) {
+                let value = match (
+                    hex_value(bytes[cursor + 2]),
+                    hex_value(bytes[cursor + 3]),
+                    hex_value(bytes[cursor + 4]),
+                    hex_value(bytes[cursor + 5]),
+                ) {
+                    (Some(a), Some(b), Some(c), Some(d)) => {
+                        Some((a << 12 | b << 8 | c << 4 | d) as u16)
+                    }
+                    _ => None,
+                };
+                match value {
                     Some(high) if (0xd800..0xdc00).contains(&high) => {
-                        let low = bytes
-                            .get(cursor + 6..cursor + 8)
-                            .filter(|_| bytes.get(cursor + 6) == Some(&b'\\'))
-                            .filter(|_| bytes.get(cursor + 7) == Some(&b'u'))
-                            .and_then(|_| std::str::from_utf8(&bytes[cursor + 8..cursor + 10]).ok())
-                            .and_then(|hex| u16::from_str_radix(hex, 16).ok())
-                            .filter(|low| (0xdc00..0xe000).contains(low));
+                        let low = if bytes.get(cursor + 6) == Some(&b'\\')
+                            && bytes.get(cursor + 7) == Some(&b'u')
+                            && cursor + 11 < bytes.len()
+                        {
+                            match (
+                                hex_value(bytes[cursor + 8]),
+                                hex_value(bytes[cursor + 9]),
+                                hex_value(bytes[cursor + 10]),
+                                hex_value(bytes[cursor + 11]),
+                            ) {
+                                (Some(a), Some(b), Some(c), Some(d)) => {
+                                    Some((a << 12 | b << 8 | c << 4 | d) as u16)
+                                }
+                                _ => None,
+                            }
+                            .filter(|low| (0xdc00..0xe000).contains(low))
+                        } else {
+                            None
+                        };
                         match low.and_then(|low| char::from_u32(
                             0x10000 + (((high - 0xd800) as u32) << 10) + (low - 0xdc00) as u32,
                         )) {
@@ -391,10 +460,21 @@ fn decode_js_literal(raw: &str) -> (String, Vec<(usize, usize)>) {
             (ch, ch.len_utf8())
         };
         text.push(ch);
-        map.push((cursor, len));
+        for _ in 0..ch.len_utf8() {
+            map.push((cursor, len));
+        }
         cursor += len;
     }
     (text, map)
+}
+
+fn hex_value(byte: u8) -> Option<u32> {
+    match byte {
+        b'0'..=b'9' => Some((byte - b'0') as u32),
+        b'a'..=b'f' => Some((byte - b'a' + 10) as u32),
+        b'A'..=b'F' => Some((byte - b'A' + 10) as u32),
+        _ => None,
+    }
 }
 
 struct Scanner<'a> {
@@ -416,6 +496,8 @@ struct Scanner<'a> {
     /// Literals already emitted through `assigned`, so repeated references to the
     /// same variable do not create duplicate units.
     resolved: Vec<Range<usize>>,
+    /// Absolute ranges already emitted, so overlapping passes stay O(1).
+    seen: HashSet<(usize, usize)>,
 }
 
 impl Scanner<'_> {
@@ -896,7 +978,7 @@ impl Scanner<'_> {
             return;
         }
         let range = self.base + self.offsets[start]..self.base + self.offsets[end];
-        if self.spans.iter().any(|span| span.range == range) {
+        if !self.seen.insert((range.start, range.end)) {
             return;
         }
         self.spans.push(Span {
