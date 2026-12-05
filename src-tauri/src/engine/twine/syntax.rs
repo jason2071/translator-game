@@ -628,7 +628,11 @@ impl Scanner<'_> {
         };
         let mut args = self.text[range.clone()].trim();
         let named_speaker = matches!(name, "npcLine" | "maleLine" | "femaleLine");
-        let mut speaker = None;
+        // These macros speak as the player character. Tagging them lets the
+        // gender/particle guidance use the right voice for short choice lines,
+        // which otherwise get guessed (often with a female ค่ะ).
+        let mut speaker = matches!(name, "mcLine" | "mcThinking" | "mcci" | "mclrs")
+            .then(|| "MC".to_string());
         if named_speaker {
             // These widgets accept either (text) or (speaker, text).
             let Some(&first) = args.as_bytes().first() else {
@@ -668,7 +672,11 @@ impl Scanner<'_> {
         };
         if first != b'"' && first != b'\'' {
             // `<<ci _title>>`: the label lives in the `<<set>>` for `_title`.
+            let first_span = self.spans.len();
             self.resolve_arg(start..args_end, kind, false);
+            for span in &mut self.spans[first_span..] {
+                span.speaker = speaker.clone();
+            }
             return;
         }
         let quote = first;

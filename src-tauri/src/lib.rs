@@ -15,7 +15,7 @@ use ai::{BatchItem, BatchReq, GlossPair, ProviderConfig};
 use engine::protect;
 use engine::DetectResult;
 use futures::StreamExt;
-use model::Status;
+use model::{Status, UnitKind};
 use project::db::{FileCount, GlossCandidate, GlossaryEntry, LintWarning, Stats, UnitFilter};
 use project::{ExportResult, Project, ProjectInfo};
 use serde::{Deserialize, Serialize};
@@ -324,7 +324,7 @@ fn glossary_lint(state: tauri::State<AppState>) -> Result<Vec<LintWarning>, Stri
 fn visible_characters(conn: &rusqlite::Connection) -> anyhow::Result<Vec<project::db::Character>> {
     let active_speakers: std::collections::HashSet<String> =
         project::db::distinct_speakers(conn)?.into_iter().collect();
-    Ok(project::db::characters_list(conn)?
+    let mut list: Vec<project::db::Character> = project::db::characters_list(conn)?
         .into_iter()
         // A stored character with no live dialogue context cannot filter any
         // rows. Hide it from the selector (old extractor versions may have
@@ -333,7 +333,18 @@ fn visible_characters(conn: &rusqlite::Connection) -> anyhow::Result<Vec<project
         .filter(|c| {
             active_speakers.contains(&c.name) && !project::db::is_non_character_speaker(&c.name)
         })
-        .collect())
+        .collect();
+    // `mcLine`/`mcci` speak as the player. Default that role to male unless the
+    // project already stores an override, so short MC choices do not pick up a
+    // female polite particle from a model guess.
+    if active_speakers.contains("MC") && !list.iter().any(|c| c.name == "MC") {
+        list.push(project::db::Character {
+            name: "MC".into(),
+            gender: "male".into(),
+            note: String::new(),
+        });
+    }
+    Ok(list)
 }
 
 /// Every stored speaker→gender row, plus any dialogue speaker not yet classified
@@ -1152,6 +1163,42 @@ async fn translate_units(
             all
         };
 
+        // Twine has no message-box grouping, so a bare line ("Yes, please...")
+        // reaches the model with no hint of what it answers. Offer the
+        // neighbouring units of the same passage as `box` context for short
+        // dialogue and choices.
+        let nearby: HashMap<i64, String> = if engine_id == "twine-sugarcube" {
+            let mut map = HashMap::new();
+            for (i, unit) in candidates.iter().enumerate() {
+                if unit.source.chars().count() > 40
+                    || !unit.source.chars().any(char::is_alphabetic)
+                    || !matches!(unit.kind, UnitKind::Dialogue | UnitKind::Choice)
+                {
+                    continue;
+                }
+                let mut lines = Vec::new();
+                if i > 0
+                    && candidates[i - 1].file == unit.file
+                    && !candidates[i - 1].source.is_empty()
+                {
+                    lines.push(candidates[i - 1].source.clone());
+                }
+                lines.push(unit.source.clone());
+                if i + 1 < candidates.len()
+                    && candidates[i + 1].file == unit.file
+                    && !candidates[i + 1].source.is_empty()
+                {
+                    lines.push(candidates[i + 1].source.clone());
+                }
+                if lines.len() > 1 {
+                    map.insert(unit.id, lines.join("\n"));
+                }
+            }
+            map
+        } else {
+            HashMap::new()
+        };
+
         // Reconstruct each message box from its lines (in extraction order) so a
         // line split mid-sentence can be translated with the whole box as
         // context. Built from the candidate set — a full Run sees whole boxes; a
@@ -1188,12 +1235,16 @@ async fn translate_units(
                 Some(&i) => order[i].ids.push(u.id),
                 None => {
                     // The full box, only when it holds more than this one line.
-                    let neighbors = u.group.as_ref().and_then(|g| {
-                        box_lines
-                            .get(g)
-                            .filter(|lines| lines.len() > 1)
-                            .map(|lines| lines.join("\n"))
-                    });
+                    let neighbors = u
+                        .group
+                        .as_ref()
+                        .and_then(|g| {
+                            box_lines
+                                .get(g)
+                                .filter(|lines| lines.len() > 1)
+                                .map(|lines| lines.join("\n"))
+                        })
+                        .or_else(|| nearby.get(&u.id).cloned());
                     index.insert((u.source.clone(), code_engine.clone()), order.len());
                     order.push(Group {
                         source: u.source,

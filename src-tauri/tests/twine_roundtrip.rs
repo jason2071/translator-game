@@ -45,6 +45,7 @@ const BODY: &str = r#"
 &lt;&lt;collapsiblePanel3 "Hint"&gt;&gt;
 &lt;&lt;script&gt;&gt;Dialog.setup("&lt;span data-i18n-key='ui.notebook'&gt;Notebook&lt;/span&gt;");&lt;&lt;/script&gt;&gt;
 &lt;&lt;run setup.translateKey("ui.gamesaved", "Game saved")&gt;&gt;
+&lt;&lt;mcci "Yes, please..."&gt;&gt;
 [[Take the stairs-&gt;Hall][$step to 1]] [[Hall]]
 </tw-passagedata>
 <tw-passagedata pid="2" name="Hall" tags="widget">Keep the widget unchanged</tw-passagedata>
@@ -98,7 +99,7 @@ fn roundtrip_identity() {
         let eng = engine::detect(dir.path()).unwrap();
         assert_eq!(eng.id(), "twine-sugarcube");
         let mut units = eng.extract(dir.path(), &ExtractOpts::default()).unwrap();
-        assert_eq!(units.len(), 26);
+        assert_eq!(units.len(), 27);
         for unit in &mut units {
             unit.translation = Some(unit.source.clone());
             unit.status = Status::Draft;
@@ -127,9 +128,18 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
                 .as_deref(),
             Some("Emily")
         );
+        assert_eq!(
+            units
+                .iter()
+                .find(|unit| unit.source == "Yes, please...")
+                .unwrap()
+                .context
+                .as_deref(),
+            Some("MC")
+        );
         assert!(units
             .iter()
-            .filter(|unit| unit.source != "How are you?")
+            .filter(|unit| unit.source != "How are you?" && unit.source != "Yes, please...")
             .all(|unit| unit.context.is_none()));
         assert!(units.iter().all(|unit| unit.group.is_none()));
         assert_eq!(
@@ -162,6 +172,7 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
                 ("Hint", UnitKind::Title),
                 ("Notebook", UnitKind::Dialogue),
                 ("Game saved", UnitKind::Message),
+                ("Yes, please...", UnitKind::Choice),
                 ("Take the stairs", UnitKind::Choice),
                 ("Hall", UnitKind::Choice),
             ]
