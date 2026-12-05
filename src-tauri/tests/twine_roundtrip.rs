@@ -113,6 +113,20 @@ fn extracts_and_exports_literals_without_changing_game_syntax() {
         assert_eq!(
             units
                 .iter()
+                .find(|unit| unit.source == "How are you?")
+                .unwrap()
+                .context
+                .as_deref(),
+            Some("Emily")
+        );
+        assert!(units
+            .iter()
+            .filter(|unit| unit.source != "How are you?")
+            .all(|unit| unit.context.is_none()));
+        assert!(units.iter().all(|unit| unit.group.is_none()));
+        assert_eq!(
+            units
+                .iter()
                 .map(|unit| (unit.source.as_str(), unit.kind))
                 .collect::<Vec<_>>(),
             [
@@ -210,5 +224,45 @@ fn project_export_checks_pointers_and_leaves_original_in_place() {
     assert_eq!(
         fs::read_to_string(dir.path().join("index.html")).unwrap(),
         original
+    );
+}
+
+#[test]
+fn rescan_repairs_old_passage_context_and_preserves_translations() {
+    let (dir, _) = fixture(false);
+    let (mut project, _) = project::open_or_create(dir.path(), "English", "Thai").unwrap();
+    project
+        .conn
+        .execute(
+            "DELETE FROM meta WHERE key = 'twine_speaker_context_v1'",
+            [],
+        )
+        .unwrap();
+    project
+        .conn
+        .execute("UPDATE unit SET context = 'Start'", [])
+        .unwrap();
+    project.conn.execute(
+        "INSERT INTO unit(file, pointer, kind, context, source, translation, status) VALUES ('index.html', '999999:10', 'Dialogue', 'OLD_PASSAGE', 'Old line', 'คำแปลเดิม', 'Draft')",
+        [],
+    ).unwrap();
+    project::rescan(&mut project).unwrap();
+    let units = project::db::all_units(&project.conn).unwrap();
+    let old = units.iter().find(|u| u.source == "Old line").unwrap();
+    assert_eq!(old.translation.as_deref(), Some("คำแปลเดิม"));
+    assert!(old.context.is_none());
+    assert_eq!(
+        units
+            .iter()
+            .find(|u| u.source == "How are you?")
+            .unwrap()
+            .context
+            .as_deref(),
+        Some("Emily")
+    );
+    project::rescan(&mut project).unwrap();
+    assert_eq!(
+        project::db::distinct_speakers(&project.conn).unwrap(),
+        vec!["Emily"]
     );
 }

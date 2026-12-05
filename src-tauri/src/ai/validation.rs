@@ -5,8 +5,7 @@
 use crate::engine::protect;
 use crate::model::TransUnit;
 
-pub const WRONG_LANGUAGE: &str =
-    "Wrong target language: unexpected Chinese, Japanese or Korean text in a Thai translation";
+pub const WRONG_LANGUAGE: &str = "Wrong target language: expected Thai translation";
 
 pub fn is_thai_target(target: &str) -> bool {
     let target = target.trim().to_lowercase();
@@ -28,17 +27,33 @@ pub fn grammar_for_context<'a>(engine: &'a str, context: Option<&str>) -> &'a st
 /// The caller may pass already-masked AI output. Cache reads use `accepts` so
 /// protected runtime syntax is removed before applying the same check.
 pub fn accepts_masked(target: &str, text: &str) -> bool {
-    !is_thai_target(target)
-        || !text.chars().any(|c| {
-            matches!(c,
-                '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' |
-                '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}' |
-                '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' |
-                '\u{ff66}'..='\u{ff9f}' | '\u{1100}'..='\u{11ff}' |
-                '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}' |
-                '\u{ac00}'..='\u{d7ff}'
-            )
-        })
+    if !is_thai_target(target) {
+        return true;
+    }
+    if text.chars().any(|c| {
+        matches!(c,
+            '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' |
+            '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{323af}' |
+            '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}' |
+            '\u{ff66}'..='\u{ff9f}' | '\u{1100}'..='\u{11ff}' |
+            '\u{3130}'..='\u{318f}' | '\u{a960}'..='\u{a97f}' |
+            '\u{ac00}'..='\u{d7ff}'
+        )
+    }) {
+        return false;
+    }
+    if text.chars().any(|c| ('\u{0e01}'..='\u{0e5b}').contains(&c)) {
+        return true;
+    }
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphabetic() && c != '\'')
+        .filter(|word| !word.is_empty())
+        .collect();
+    !(words.len() >= 2
+        && words.iter().any(|word| word.len() >= 2)
+        && words
+            .iter()
+            .any(|word| word.as_bytes()[0].is_ascii_lowercase()))
 }
 
 pub fn accepts(grammar: &str, target: &str, text: &str) -> bool {
@@ -87,6 +102,20 @@ mod tests {
         }
         for target in ["Chinese", "Japanese", "Korean", "English"] {
             assert!(accepts_masked(target, "最大 HP"));
+        }
+    }
+
+    #[test]
+    fn rejects_english_sentences_but_keeps_names_codes_and_thai() {
+        for text in [
+            "in the hallway.",
+            "I love you too,",
+            "Added lewd camera feature with 2 shots to collect",
+        ] {
+            assert!(!accepts("twine-sugarcube", "Thai", text), "{text}");
+        }
+        for text in ["John Smith", "HP", "100%", "สวัสดี Alice", "_charPam.name"] {
+            assert!(accepts("twine-sugarcube", "Thai", text), "{text}");
         }
     }
 }

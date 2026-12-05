@@ -18,8 +18,11 @@ pub fn glossary_term_directive() -> &'static str {
 
 /// Build the (system, user) message pair for a batch.
 pub fn build_messages(req: &BatchReq) -> (String, String) {
-    build_messages_with_format(req, "\nRespond with ONLY a JSON array, no prose, of objects \
-         {\"i\": <index>, \"t\": \"<translation>\"} — one per input item, same indices.")
+    build_messages_with_format(
+        req,
+        "\nRespond with ONLY a JSON array, no prose, of objects \
+         {\"i\": <index>, \"t\": \"<translation>\"} — one per input item, same indices.",
+    )
 }
 
 pub(super) fn build_messages_with_format(req: &BatchReq, format: &str) -> (String, String) {
@@ -583,6 +586,18 @@ pub fn parse_glossary_mining(text: &str) -> Vec<MinedTerm> {
     out
 }
 
+pub fn validate_glossary_mining(text: &str) -> anyhow::Result<Vec<MinedTerm>> {
+    let cleaned = strip_fences(&strip_reasoning(text));
+    let arr = extract_array(&cleaned).ok_or_else(|| {
+        anyhow::anyhow!("AI returned an invalid glossary response. Please retry.")
+    })?;
+    let terms = parse_glossary_mining(text);
+    if !arr.is_empty() && terms.is_empty() {
+        anyhow::bail!("AI returned an invalid glossary response. Please retry.");
+    }
+    Ok(terms)
+}
+
 /// Remove `<think>…</think>` / `<thinking>…</thinking>` reasoning blocks that
 /// reasoning models (e.g. via Ollama) emit before the actual answer.
 fn strip_reasoning(text: &str) -> String {
@@ -912,6 +927,13 @@ mod tests {
     fn mining_parse_empty_on_garbage() {
         assert!(parse_glossary_mining("no json here").is_empty());
         assert!(parse_glossary_mining("").is_empty());
+        assert!(validate_glossary_mining("no json here").is_err());
+        assert!(validate_glossary_mining("[{\"kind\":\"name\"}]").is_err());
+        assert!(validate_glossary_mining("[]").unwrap().is_empty());
+        assert_eq!(
+            validate_glossary_mining("[{\"term\":\"Pam\"}]").unwrap()[0].term,
+            "Pam"
+        );
     }
 
     #[test]

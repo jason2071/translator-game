@@ -138,20 +138,36 @@ impl TranslationProvider for OpenAiCompat {
         key: Option<&str>,
         req: &BatchReq,
     ) -> Result<Vec<String>> {
-        let (sys, mut user) = build_messages(req);
+        let translate_gemma =
+            self.is_local && req.model.to_ascii_lowercase().contains("translategemma");
+        if translate_gemma && req.items.len() != 1 {
+            return Err(anyhow!("TranslateGemma requires one item per request"));
+        }
+        let (sys, mut user) = if translate_gemma {
+            let text = req.items[0].text.replace('⟦', "<RPGTL").replace('⟧', ">");
+            let instruction = if req.source_lang.trim().eq_ignore_ascii_case("auto")
+                || req.source_lang.trim().is_empty() {
+                format!("Translate to {}: {text}", req.target_lang)
+            } else {
+                format!("Translate from {} to {}: {text}", req.source_lang, req.target_lang)
+            };
+            (String::new(), instruction)
+        } else {
+            build_messages(req)
+        };
         // Reasoning local models (e.g. Ollama qwen3) keep "thinking" even with
         // thinking off over the OpenAI-compat endpoint — the reasoning is counted
         // against max_tokens and can consume the whole budget before the answer.
         // The `/no_think` soft switch curbs it on the /v1 fallback and is harmless
         // to non-reasoning models / LM Studio (just extra text).
-        if self.is_local && req.thinking == Some(false) {
+        if self.is_local && !translate_gemma && req.thinking == Some(false) {
             user.push_str(" /no_think");
         }
 
         // Local: prefer Ollama's native /api/chat, where `think:false` truly
         // disables reasoning (fast, no wasted tokens). Falls through to /v1 when
         // it isn't Ollama (e.g. LM Studio) or the call fails.
-        if self.is_local || self.is_ollama_cloud {
+        if (self.is_local && !translate_gemma) || self.is_ollama_cloud {
             if let Some(content) = self
                 .ollama_chat(
                     client,
@@ -183,6 +199,9 @@ impl TranslationProvider for OpenAiCompat {
             "temperature": req.temperature,
             "max_tokens": req.max_tokens,
         });
+        if translate_gemma {
+            body["messages"] = json!([{ "role": "user", "content": user }]);
+        }
         // `think` is an Ollama extension; only send it to Local so strict cloud
         // APIs (OpenAI) don't 400 on an unknown field.
         if self.is_local {
@@ -235,6 +254,12 @@ impl TranslationProvider for OpenAiCompat {
         })
         .await?;
 
+        let content = if translate_gemma {
+            let marker = regex::Regex::new(r"<RPGTL([0-9]+)>").unwrap();
+            marker.replace_all(&content, "⟦$1⟧").into_owned()
+        } else {
+            content
+        };
         parse_batch_response(&content, req.items.len())
     }
 
@@ -338,6 +363,54 @@ impl TranslationProvider for OpenAiCompat {
 #[cfg(test)]
 mod tests {
     use super::OpenAiCompat;
+
+    #[tokio::test]
+    async fn translategemma_uses_single_plain_request_and_preserves_placeholders() {
+        use crate::ai::{BatchItem, BatchReq, ProviderConfig, TranslationProvider};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            use std::io::Write;
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = read_request(&mut stream);
+            let body = r#"{"choices":[{"message":{"content":"สวัสดี <RPGTL0>!"}}]}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
+            request
+        });
+        let cfg: ProviderConfig = serde_json::from_value(serde_json::json!({"kind":"local", "model":"google/translategemma-4b-it", "baseUrl":format!("http://{address}/v1")})).unwrap();
+        assert_eq!(cfg.batch_size(), 1);
+        let provider = OpenAiCompat::local(&cfg);
+        let req = BatchReq {
+            items: vec![BatchItem {
+                id: 1,
+                text: "Hello, ⟦0⟧!".into(),
+                context: None,
+                neighbors: None,
+            }],
+            glossary: vec![],
+            source_lang: "English".into(),
+            target_lang: "Thai".into(),
+            tone: "casual".into(),
+            extra_system: None,
+            model: cfg.model.clone(),
+            temperature: 0.0,
+            max_tokens: 256,
+            thinking: Some(false),
+        };
+        let result = provider
+            .translate_batch(&reqwest::Client::new(), None, &req)
+            .await
+            .unwrap();
+        assert_eq!(result, ["สวัสดี ⟦0⟧!"]);
+        let captured = server.join().unwrap();
+        let body: serde_json::Value =
+            serde_json::from_str(captured.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            body["messages"][0]["content"],
+            "Translate from English to Thai: Hello, <RPGTL0>!"
+        );
+    }
     use crate::ai::ProviderConfig;
     use std::io::{Read, Write};
     use std::net::TcpListener;

@@ -12,6 +12,7 @@ pub(super) struct Span {
     pub range: Range<usize>,
     pub source: String,
     pub passage: String,
+    pub speaker: Option<String>,
     pub kind: UnitKind,
     quote: Option<u8>,
     wiki_label: bool,
@@ -301,6 +302,7 @@ impl Scanner<'_> {
         };
         let mut args = self.text[range.clone()].trim();
         let named_speaker = matches!(name, "npcLine" | "maleLine" | "femaleLine");
+        let mut speaker = None;
         if named_speaker {
             // These widgets accept either (text) or (speaker, text).
             let Some(&first) = args.as_bytes().first() else {
@@ -319,6 +321,16 @@ impl Scanner<'_> {
             if !rest.is_empty() {
                 if !rest.starts_with(char::is_whitespace) {
                     return;
+                }
+                if matches!(first, b'"' | b'\'') {
+                    let value = codes::unescape_js(&args[1..first_end - 1]);
+                    let value = value.trim();
+                    if !value.is_empty()
+                        && variables(value).next().is_none()
+                        && !value.contains(['<', '>', '[', ']', '\n', '\r'])
+                    {
+                        speaker = Some(value.to_owned());
+                    }
                 }
                 args = rest.trim_start();
             }
@@ -340,7 +352,11 @@ impl Scanner<'_> {
         if named_speaker && end + 1 != args_end {
             return;
         }
+        let first_span = self.spans.len();
         self.scan(start + 1..end, kind, Some(quote));
+        for span in &mut self.spans[first_span..] {
+            span.speaker = speaker.clone();
+        }
     }
 
     /// Remember `<<set NAME = "text">>` (`to` also works) when the value starts
@@ -545,6 +561,7 @@ impl Scanner<'_> {
             range: self.base + self.offsets[start]..self.base + self.offsets[end],
             source,
             passage: self.name.to_owned(),
+            speaker: None,
             kind,
             quote,
             wiki_label,

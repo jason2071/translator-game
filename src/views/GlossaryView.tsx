@@ -205,7 +205,16 @@ function GlossaryAiBar() {
     setLoading(true);
     setErr(null);
     try {
-      const list = await api.listModels(useSettings.getState().configFor(glossaryProvider));
+      let list: string[];
+      if (glossaryProvider === "codex-cli") {
+        list = (await api.codexCliModels()).map((model) => model.id);
+      } else if (glossaryProvider === "agy-cli") {
+        list = (await api.agyCliModels()).map((model) => model.id);
+      } else if (glossaryProvider === "opencode-cli") {
+        list = (await api.opencodeCliModels(true)).map((model) => model.id);
+      } else {
+        list = await api.listModels(useSettings.getState().configFor(glossaryProvider));
+      }
       setModels(list);
       if (list.length === 0) setErr("No models returned.");
     } catch (e) {

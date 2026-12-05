@@ -160,9 +160,8 @@ impl GameEngine for TwineEngine {
         Ok(syntax::extract(&Story::read(&html)?.passages)
             .into_iter()
             .map(|span| {
-                let mut unit = TransUnit::new(SOURCE, span.pointer(), span.kind, span.source);
-                unit.context = Some(span.passage);
-                unit
+                let pointer = span.pointer();
+                TransUnit::new(SOURCE, pointer, span.kind, span.source).with_context(span.speaker)
             })
             .collect())
     }

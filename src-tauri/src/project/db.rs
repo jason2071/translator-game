@@ -1442,10 +1442,19 @@ pub fn mine_glossary_candidates(
     let mut spk = conn.prepare(
         "SELECT context, COUNT(*) AS c
            FROM unit
-          WHERE context IS NOT NULL AND context <> ''
+          WHERE context IS NOT NULL AND context <> '' AND ?1 <> 'twine-sugarcube'
           GROUP BY context",
     )?;
-    let spk_rows = spk.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let speaker_engine = if engine_id == "twine-sugarcube"
+        && get_meta(conn, "twine_speaker_context_v1")?.is_some()
+    {
+        "verified-sugarcube"
+    } else {
+        engine_id
+    };
+    let spk_rows = spk.query_map([speaker_engine], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
     for row in spk_rows {
         let (name, count) = row?;
         let clean = crate::engine::protect::strip_codes(engine_id, &name);
@@ -2341,6 +2350,25 @@ mod tests {
         // Common words never surface as candidates.
         assert!(!got.iter().any(|c| c.term.eq_ignore_ascii_case("the")));
         assert!(!got.iter().any(|c| c.term.eq_ignore_ascii_case("everyone")));
+    }
+
+    #[test]
+    fn sugarcube_mining_ignores_old_passage_contexts() {
+        let units: Vec<_> = (0..3)
+            .map(|i| {
+                TransUnit::new(
+                    "index.html",
+                    format!("/{i}"),
+                    UnitKind::Dialogue,
+                    "I met Pam today.",
+                )
+                .with_context(Some("ACTION_KNOCK".into()))
+            })
+            .collect();
+        let conn = mem_db(&units);
+        let candidates = mine_glossary_candidates(&conn, "twine-sugarcube", 50).unwrap();
+        assert!(candidates.iter().any(|c| c.term == "Pam"));
+        assert!(!candidates.iter().any(|c| c.term == "ACTION_KNOCK"));
     }
 
     #[test]

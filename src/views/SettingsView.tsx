@@ -47,6 +47,7 @@ export default function SettingsView() {
   const [models, setModels] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsErr, setModelsErr] = useState<string | null>(null);
+  const [modelsRefresh, setModelsRefresh] = useState(0);
   const [cliCheck, setCliCheck] = useState(0);
   const [cliStatus, setCliStatus] = useState<{ provider: ProviderKind; text: string; ok: boolean } | null>(null);
   const [cliModels, setCliModels] = useState<CliModel[]>([]);
@@ -123,19 +124,22 @@ export default function SettingsView() {
     else setHasKey(false);
   }, [editing, needsKey]);
 
-  async function refreshModels() {
+  useEffect(() => {
+    if (isCli) return;
+    let active = true;
+    setModels([]);
     setLoadingModels(true);
     setModelsErr(null);
-    try {
-      const list = await api.listModels(s.configFor(editing));
-      setModels(list);
-      if (list.length === 0) setModelsErr("No models returned.");
-    } catch (e) {
-      setModelsErr(String(e));
-    } finally {
-      setLoadingModels(false);
-    }
-  }
+    api.listModels(useSettings.getState().configFor(editing)).then(
+      (list) => {
+        if (!active) return;
+        setModels(list);
+        if (list.length === 0) setModelsErr("No models returned.");
+      },
+      (error) => { if (active) setModelsErr(String(error)); },
+    ).finally(() => { if (active) setLoadingModels(false); });
+    return () => { active = false; };
+  }, [editing, isCli, hasKey, modelsRefresh]);
 
   async function saveKey() {
     if (!keyInput.trim()) return;
@@ -249,18 +253,15 @@ export default function SettingsView() {
                 : cliModels.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
             </select>
           ) : (
-            <>
-              <input
-                id="provider-model"
-                list={models.length > 0 ? `models-${editing}` : undefined}
-                placeholder="model id"
-                value={cfg.model}
-                onChange={(e) => s.updateProvider(editing, { model: e.target.value })}
-              />
-              <datalist id={`models-${editing}`}>
-                {models.map((m) => <option key={m} value={m} />)}
-              </datalist>
-            </>
+            <select
+              id="provider-model"
+              value={cfg.model}
+              onChange={(e) => s.updateProvider(editing, { model: e.target.value })}
+            >
+              {!cfg.model && <option value="">Select a model</option>}
+              {cfg.model && !models.includes(cfg.model) && <option value={cfg.model}>{cfg.model} (Saved)</option>}
+              {models.map((model) => <option key={model} value={model}>{model}</option>)}
+            </select>
           )}
           <button
             type="button"
@@ -268,7 +269,7 @@ export default function SettingsView() {
             onClick={isCli ? () => {
               refreshRequested.current = true;
               setCliRefresh((current) => current + 1);
-            } : refreshModels}
+            } : () => setModelsRefresh((current) => current + 1)}
             disabled={modelLoading || (isCli && !cliReady)}
             style={{ display: "inline-flex", alignItems: "center", gap: "0.3rem" }}
           >

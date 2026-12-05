@@ -127,6 +127,9 @@ pub fn open_or_create(
             },
         )?;
         db::insert_units(&mut conn, &units)?;
+        if eng.id() == "twine-sugarcube" {
+            db::set_meta(&conn, "twine_speaker_context_v1", "1")?;
+        }
         freshly_extracted = true;
     }
 
@@ -179,8 +182,20 @@ pub fn rescan(project: &mut Project) -> Result<(usize, usize, usize)> {
         let _ = std::fs::remove_dir_all(root);
     }
     let units = extracted?;
-    let migrated_characters = db::migrate_character_contexts(&mut project.conn, &units)?;
+    let reset_twine_context = project.engine_id == "twine-sugarcube"
+        && db::get_meta(&project.conn, "twine_speaker_context_v1")?.is_none();
+    if reset_twine_context {
+        project.conn.execute("UPDATE unit SET context = NULL WHERE file = 'index.html'", [])?;
+    }
+    let migrated_characters = if reset_twine_context {
+        0
+    } else {
+        db::migrate_character_contexts(&mut project.conn, &units)?
+    };
     let (added, filled) = db::merge_units(&mut project.conn, &units)?;
+    if reset_twine_context {
+        db::set_meta(&project.conn, "twine_speaker_context_v1", "1")?;
+    }
     // Drop rows this extractor no longer produces and that hold no work — the
     // junk a stricter extraction pass leaves behind (see `prune_stale_units`).
     let removed = db::prune_stale_units(&mut project.conn, &units)?

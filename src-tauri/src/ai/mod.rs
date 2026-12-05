@@ -4,8 +4,8 @@
 //! be re-aligned to inputs. HTTP transports share retry/backoff in [`retry`].
 //! The local [`codex_cli`] transport uses the user's existing CLI sign-in.
 
-pub mod anthropic;
 pub mod agy_cli;
+pub mod anthropic;
 pub(crate) mod cli;
 pub mod codex_cli;
 pub mod gemini;
@@ -94,6 +94,9 @@ impl ProviderConfig {
         self.max_tokens.unwrap_or(4096)
     }
     pub fn batch_size(&self) -> usize {
+        if self.kind == "local" && self.model.to_ascii_lowercase().contains("translategemma") {
+            return 1;
+        }
         self.batch_size
             .unwrap_or(if self.is_cli() { 20 } else { 40 })
             .clamp(1, 200)
@@ -238,18 +241,39 @@ fn resolve_base(cfg: &ProviderConfig) -> String {
 }
 
 /// GET a URL as JSON, returning the parsed body or a descriptive error.
-async fn get_json(req: reqwest::RequestBuilder, url: &str) -> Result<serde_json::Value> {
+async fn get_json(req: reqwest::RequestBuilder, _url: &str) -> Result<serde_json::Value> {
     let resp = req
         .header("accept", "application/json")
         .send()
         .await
-        .map_err(|e| anyhow!("request to {url} failed: {e}"))?;
+        .map_err(|_| anyhow!("Connection failed."))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        return Err(anyhow!("{status} from {url}: {text}"));
+        return Err(anyhow!("{}", short_provider_error(&status.to_string())));
     }
-    serde_json::from_str(&text).map_err(|e| anyhow!("bad JSON from {url}: {e}"))
+    serde_json::from_str(&text).map_err(|_| anyhow!("Invalid response from provider."))
+}
+
+pub fn short_provider_error(error: &str) -> &'static str {
+    let error = error.to_ascii_lowercase();
+    if error.contains("429") || error.contains("rate limit") || error.contains("quota") {
+        "Rate limit or quota reached."
+    } else if error.contains("401")
+        || error.contains("unauthorized")
+        || error.contains("api key")
+        || error.contains("authentication")
+    {
+        "Invalid or missing API key."
+    } else if error.contains("403") || error.contains("forbidden") {
+        "Access denied. Check provider permissions."
+    } else if error.contains("timeout") || error.contains("timed out") {
+        "Connection timed out."
+    } else if error.contains("connect") || error.contains("dns") {
+        "Connection failed."
+    } else {
+        "Provider request failed."
+    }
 }
 
 /// Pull `data[].id` out of an OpenAI-style `/models` response.
@@ -395,6 +419,31 @@ pub fn make_provider_for_run(
 #[cfg(test)]
 mod tests {
     use super::{align_outer_whitespace, resolve_base, ProviderConfig};
+
+    #[test]
+    fn provider_errors_are_short_and_do_not_expose_secrets() {
+        for (input, expected) in [
+            (
+                "401 Unauthorized https://example.test?key=secret",
+                "Invalid or missing API key.",
+            ),
+            (
+                "403 Forbidden",
+                "Access denied. Check provider permissions.",
+            ),
+            (
+                "429 quota exceeded for API key secret",
+                "Rate limit or quota reached.",
+            ),
+            ("request timed out", "Connection timed out."),
+            ("connection refused", "Connection failed."),
+            ("unexpected secret", "Provider request failed."),
+        ] {
+            let message = super::short_provider_error(input);
+            assert_eq!(message, expected);
+            assert!(!message.contains("secret"));
+        }
+    }
 
     #[test]
     fn align_outer_whitespace_drops_invented_padding_and_keeps_the_source_s() {

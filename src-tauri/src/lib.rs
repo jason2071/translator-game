@@ -731,7 +731,8 @@ async fn suggest_glossary_ai(
             )
             .await
             .map_err(|e| e.to_string())?;
-        let mut out: Vec<GlossCandidate> = ai::prompt::parse_glossary_mining(&raw)
+        let mut out: Vec<GlossCandidate> = ai::prompt::validate_glossary_mining(&raw)
+            .map_err(|e| e.to_string())?
             .into_iter()
             .filter(|m| !existing.contains(&m.term.to_lowercase()))
             .map(|m| {
@@ -763,7 +764,8 @@ async fn suggest_glossary_ai(
         )
         .await
         .map_err(|e| e.to_string())?;
-    let mut out: Vec<GlossCandidate> = ai::prompt::parse_glossary_mining(&raw)
+    let mut out: Vec<GlossCandidate> = ai::prompt::validate_glossary_mining(&raw)
+        .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|m| !existing.contains(&m.term.to_lowercase()))
         .map(|m| {
@@ -1945,7 +1947,13 @@ async fn test_provider(
     let out = provider
         .translate_batch(&state.http, key.as_deref(), &req)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            if config.is_cli() {
+                e.to_string()
+            } else {
+                ai::short_provider_error(&format!("{e:#}")).to_string()
+            }
+        })?;
     Ok(out.into_iter().next().unwrap_or_default())
 }
 
