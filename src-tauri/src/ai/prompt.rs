@@ -257,6 +257,55 @@ pub fn build_glossary_classify(
     (sys, user)
 }
 
+/// Map the user's **Translation style** to an explicit register/length
+/// directive. The picker sends a single word (`concise`, `casual`, …), which on
+/// its own barely moves a model; these rules say concretely what to do. `natural`
+/// is the app default, so it adds nothing. Every style keeps meaning: `concise`
+/// may drop optional words, never content or required detail.
+pub fn style_directive(tone: &str, target_lang: &str) -> Option<String> {
+    let thai = is_thai(target_lang);
+    let (english, thai_hint): (&str, &str) = match tone.trim().to_ascii_lowercase().as_str() {
+        "concise" => (
+            "Translation style: CONCISE and informal. Keep each line about as short as \
+             the source — one short clause where possible. Drop optional subjects, \
+             pronouns, fillers and polite padding; prefer plain everyday words. Never \
+             drop meaning, names, numbers, or required details, and never merge \
+             separate lines.",
+            "Thai: one short clause; omit ครับ/ค่ะ unless the scene needs them; avoid \
+             กรุณา/โปรด/ท่าน/ดิฉัน and formal compounds; stay close to the source \
+             length (e.g. \"Yes, please...\" → \"ได้เลย\" or \"เอาสิ\", not a padded \
+             two-part sentence).",
+        ),
+        "casual" => (
+            "Translation style: CASUAL and conversational. Relaxed everyday wording is \
+             welcome; avoid stiff or written-register vocabulary.",
+            "Thai: use everyday spoken Thai; ครับ/ค่ะ only where the scene needs them.",
+        ),
+        "formal" => (
+            "Translation style: FORMAL and polite. Use complete, respectful sentences \
+             and the register the situation calls for; avoid slang.",
+            "Thai: use ครับ/ค่ะ appropriately and polite vocabulary.",
+        ),
+        "literary" => (
+            "Translation style: LITERARY. Polished narrative prose with vivid verbs and \
+             natural rhythm; keep dialogue sounding spoken.",
+            "Thai: polished prose, not chat-speak.",
+        ),
+        "faithful" => (
+            "Translation style: FAITHFUL. Stay close to the source's structure and \
+             wording; change only what the target grammar requires.",
+            "Thai: translate the structure faithfully without adding explanation.",
+        ),
+        _ => return None,
+    };
+    let mut directive = english.to_string();
+    if thai {
+        directive.push(' ');
+        directive.push_str(thai_hint);
+    }
+    Some(directive)
+}
+
 /// Map a per-project **era preset** to a register directive for the system prompt.
 /// Returns `None` for an unset/unknown era (so the caller adds nothing). When the
 /// target is Thai, the era's pronoun set is appended — that is the register cue
@@ -950,6 +999,37 @@ mod tests {
             "Modern-day town. Two siblings."
         );
         assert_eq!(plain_completion("  A short brief.  "), "A short brief.");
+    }
+
+    #[test]
+    fn style_directive_maps_the_picker_and_keeps_natural_empty() {
+        // Default style adds nothing beyond the base prompt.
+        assert!(style_directive("natural", "Thai").is_none());
+        assert!(style_directive("", "Thai").is_none());
+
+        let concise = style_directive("concise", "Thai").unwrap();
+        assert!(concise.contains("CONCISE"));
+        assert!(concise.contains("ได้เลย"), "Thai example for short answers");
+        assert!(concise.contains("กรุณา"), "formal words are called out");
+
+        let casual = style_directive("casual", "Thai").unwrap();
+        assert!(casual.contains("CASUAL"));
+        assert!(!casual.contains("กรุณา"));
+
+        // Non-Thai keeps the length/register rule without Thai examples.
+        let en = style_directive("concise", "English").unwrap();
+        assert!(en.contains("CONCISE"));
+        assert!(!en.contains("ได้เลย"));
+
+        assert!(style_directive("formal", "Thai")
+            .unwrap()
+            .contains("ครับ/ค่ะ"));
+        assert!(style_directive("literary", "Thai")
+            .unwrap()
+            .contains("LITERARY"));
+        assert!(style_directive("faithful", "Thai")
+            .unwrap()
+            .contains("FAITHFUL"));
     }
 
     #[test]

@@ -14,7 +14,7 @@ const TRANSLATION_STYLES = [
   { value: "casual", label: "Casual", description: "Relaxed, conversational language" },
   { value: "formal", label: "Formal", description: "Polite, formal language" },
   { value: "literary", label: "Literary", description: "Polished narrative prose" },
-  { value: "concise", label: "Concise", description: "Short text for compact UI" },
+  { value: "concise", label: "Concise", description: "Short, informal lines close to source length" },
 ] as const;
 
 const MODEL_PRICE_GROUPS = [

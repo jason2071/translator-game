@@ -1413,6 +1413,9 @@ async fn translate_units(
         if let Some(dir) = ai::prompt::era_directive(&era, &target_lang) {
             parts.push(dir);
         }
+        if let Some(dir) = ai::prompt::style_directive(&tone, &target_lang) {
+            parts.push(dir);
+        }
         if let Some(dir) = ai::prompt::gender_directive(&characters, &target_lang, polite_particles)
         {
             parts.push(dir);

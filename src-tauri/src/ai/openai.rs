@@ -172,7 +172,36 @@ impl TranslationProvider for OpenAiCompat {
             } else {
                 ""
             };
-            let instruction = format!("<start_of_turn>user\nYou are a professional translator. Translate into natural {target}, selecting exactly one phrasing. Never provide alternatives or use slashes. Preserve placeholders exactly. {pronoun} Produce only the {target} translation. Please translate the following {source} into {target}:\n\n\n{text}<end_of_turn>\n<start_of_turn>model\n");
+            // Carry the project's rules into the single-turn instruction: the
+            // style directive, era/gender/persona/game context and glossary all
+            // arrive in `extra_system`, which this path used to drop entirely.
+            let mut extra = String::new();
+            if let Some(system) = req
+                .extra_system
+                .as_deref()
+                .map(str::trim)
+                .filter(|system| !system.is_empty())
+            {
+                extra.push_str(system);
+            }
+            if !req.glossary.is_empty() {
+                if !extra.is_empty() {
+                    extra.push('\n');
+                }
+                extra.push_str("Glossary (use these exact translations): ");
+                let pairs: Vec<String> = req
+                    .glossary
+                    .iter()
+                    .map(|pair| format!("{} = {}", pair.term, pair.translation))
+                    .collect();
+                extra.push_str(&pairs.join("; "));
+            }
+            let extra = if extra.is_empty() {
+                String::new()
+            } else {
+                format!("\n{extra}\n")
+            };
+            let instruction = format!("<start_of_turn>user\nYou are a professional translator. Translate into natural {target}, selecting exactly one phrasing. Never provide alternatives or use slashes. Preserve placeholders exactly. {pronoun}{extra} Produce only the {target} translation. Please translate the following {source} into {target}:\n\n\n{text}<end_of_turn>\n<start_of_turn>model\n");
             (String::new(), instruction)
         } else {
             build_messages(req)
@@ -401,7 +430,7 @@ mod tests {
 
     #[tokio::test]
     async fn translategemma_uses_single_plain_request_and_preserves_placeholders() {
-        use crate::ai::{BatchItem, BatchReq, ProviderConfig, TranslationProvider};
+        use crate::ai::{BatchItem, BatchReq, GlossPair, ProviderConfig, TranslationProvider};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -422,11 +451,14 @@ mod tests {
                 context: None,
                 neighbors: None,
             }],
-            glossary: vec![],
+            glossary: vec![GlossPair {
+                term: "Cassy".into(),
+                translation: "แคสซี่".into(),
+            }],
             source_lang: "English".into(),
             target_lang: "Thai".into(),
             tone: "casual".into(),
-            extra_system: None,
+            extra_system: Some("Translation style: CONCISE — keep lines short.".into()),
             model: cfg.model.clone(),
             temperature: 0.0,
             max_tokens: 256,
@@ -444,6 +476,9 @@ mod tests {
         let prompt = body["prompt"].as_str().unwrap();
         assert!(prompt.contains("translate the following English text into Thai"));
         assert!(prompt.contains("Hello, ZXQ0QXZ!<end_of_turn>"));
+        // The style/context/glossary used to be dropped on this path.
+        assert!(prompt.contains("Translation style: CONCISE"));
+        assert!(prompt.contains("Cassy = แคสซี่"));
     }
     use crate::ai::ProviderConfig;
     use std::io::{Read, Write};
