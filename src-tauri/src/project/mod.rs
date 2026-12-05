@@ -297,6 +297,42 @@ pub fn export(project: &mut Project, make_backup: bool, embed_font: bool) -> Res
     )
 }
 
+/// Re-key translated units after the story's byte pointers moved (a game patch
+/// or update appended/removed bytes). Only runs when an applied unit no longer
+/// has a pointer in the current story; unmatchable work is left for the normal
+/// stale-pointer error rather than deleted.
+fn repair_shifted_twine_pointers(project: &mut Project, eng: &dyn engine::GameEngine) -> Result<()> {
+    let existing = db::all_units(&project.conn)?;
+    let mut fresh = eng.extract(
+        &project.root,
+        &ExtractOpts {
+            source_lang: Some(
+                db::get_meta(&project.conn, "source_lang")?.unwrap_or_else(|| "auto".into()),
+            ),
+            ..ExtractOpts::default()
+        },
+    )?;
+    let fresh_keys: HashSet<(&str, &str)> = fresh
+        .iter()
+        .map(|unit| (unit.file.as_str(), unit.pointer.as_str()))
+        .collect();
+    let stale = existing.iter().any(|unit| {
+        unit.status.is_applied()
+            && !fresh_keys.contains(&(unit.file.as_str(), unit.pointer.as_str()))
+    });
+    if !stale {
+        return Ok(());
+    }
+    let rekeyed = db::rekey_shifted_units(&project.conn, &mut fresh)?;
+    if rekeyed.is_empty() {
+        return Ok(());
+    }
+    db::merge_units(&mut project.conn, &fresh)?;
+    db::delete_units(&mut project.conn, &rekeyed)?;
+    db::prune_stale_units(&mut project.conn, &fresh)?;
+    Ok(())
+}
+
 /// Export with the Thai font size requested by the Ren'Py export UI. Keeping the
 /// original [`export`] entry point preserves callers that do not need this option.
 pub fn export_with_renpy_font_scale(
@@ -307,6 +343,13 @@ pub fn export_with_renpy_font_scale(
 ) -> Result<ExportResult> {
     let eng = engine::detect(&project.root)
         .ok_or_else(|| anyhow!("engine no longer detected for this project"))?;
+    // A patched or updated SugarCube story shifts every byte pointer. Export is
+    // the last chance to carry the work over: re-key stale translated units onto
+    // the current pointers before reading the table, so Export just works even
+    // when the user skipped Rescan.
+    if eng.id() == "twine-sugarcube" {
+        repair_shifted_twine_pointers(project, &*eng)?;
+    }
     let all_units = db::all_units(&project.conn)?;
 
     // Ren'Py: prefer the native `tl/<lang>/` export. The game's own bundled Ren'Py
