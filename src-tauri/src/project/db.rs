@@ -291,6 +291,129 @@ pub fn merge_units(conn: &mut Connection, units: &[TransUnit]) -> Result<(usize,
     Ok((inserted, filled))
 }
 
+/// Re-point translations after a game patch or update moved the source offsets.
+///
+/// `merge_units` matches by `(file, pointer)`, so when a mod appends bytes to the
+/// story (or a game update rewrites it) every later pointer changes and the
+/// existing work no longer meets a fresh row. Stale translated rows are paired
+/// with fresh units of the same file and source, in pointer order — a uniform
+/// shift preserves that order — and the fresh units inherit the translation.
+/// Returns the stale row ids to delete once merged. Rows whose source vanished
+/// stay untouched (never delete work guessing).
+pub fn rekey_shifted_units(conn: &Connection, fresh: &mut [TransUnit]) -> Result<Vec<i64>> {
+    use std::collections::{HashMap, HashSet};
+
+    struct Stale {
+        id: i64,
+        file: String,
+        pointer: String,
+        source: String,
+        translation: String,
+        status: Status,
+    }
+
+    let existing_keys: HashSet<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT file, pointer FROM unit")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let fresh_keys: HashSet<(String, String)> = fresh
+        .iter()
+        .map(|unit| (unit.file.clone(), unit.pointer.clone()))
+        .collect();
+    let mut stale: Vec<Stale> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, file, pointer, source, translation, status FROM unit
+              WHERE translation IS NOT NULL AND translation <> ''",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(Stale {
+                id: row.get(0)?,
+                file: row.get(1)?,
+                pointer: row.get(2)?,
+                source: row.get(3)?,
+                translation: row.get(4)?,
+                status: Status::from_str(&row.get::<_, String>(5)?),
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    stale.retain(|row| !fresh_keys.contains(&(row.file.clone(), row.pointer.clone())));
+    if stale.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut fresh_by_key: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (index, unit) in fresh.iter().enumerate() {
+        // Only rows the merge will insert: a pointer that already exists keeps
+        // its own translation, so pairing a shifted row with it wastes the work.
+        if unit.translation.is_none()
+            && !existing_keys.contains(&(unit.file.clone(), unit.pointer.clone()))
+        {
+            fresh_by_key
+                .entry((unit.file.clone(), unit.source.clone()))
+                .or_default()
+                .push(index);
+        }
+    }
+    for indexes in fresh_by_key.values_mut() {
+        indexes.sort_by_key(|&index| pointer_order(&fresh[index].pointer));
+    }
+    stale.sort_by_key(|row| {
+        (
+            row.file.clone(),
+            row.source.clone(),
+            pointer_order(&row.pointer),
+        )
+    });
+
+    let mut used: HashMap<(String, String), usize> = HashMap::new();
+    let mut merged = Vec::new();
+    for row in stale {
+        let key = (row.file.clone(), row.source.clone());
+        let Some(indexes) = fresh_by_key.get(&key) else {
+            continue;
+        };
+        let cursor = used.entry(key).or_insert(0);
+        if *cursor >= indexes.len() {
+            continue;
+        }
+        let target = &mut fresh[indexes[*cursor]];
+        *cursor += 1;
+        if target.translation.is_none() {
+            target.translation = Some(row.translation);
+            target.status = row.status;
+            merged.push(row.id);
+        }
+    }
+    Ok(merged)
+}
+
+/// Numeric order of a `"start:len"` span pointer.
+fn pointer_order(pointer: &str) -> (u64, u64) {
+    let (start, len) = pointer.split_once(':').unwrap_or((pointer, "0"));
+    (
+        start.parse().unwrap_or(u64::MAX),
+        len.parse().unwrap_or(u64::MAX),
+    )
+}
+
+/// Delete units by id (used after [`rekey_shifted_units`] carried their work).
+pub fn delete_units(conn: &mut Connection, ids: &[i64]) -> Result<usize> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction()?;
+    {
+        let mut del = tx.prepare("DELETE FROM unit WHERE id = ?1")?;
+        for id in ids {
+            del.execute(params![id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(ids.len())
+}
+
 /// Delete units a fresh extraction no longer produces **and** that hold no work —
 /// no translation, and a status of Untranslated or Failed.
 ///
@@ -1881,6 +2004,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(apply_tm(&mut conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn rescan_rekeys_translations_when_a_patch_moves_pointers() {
+        let mut conn = mem_db(&[
+            unit("index.html", "100:10", "Hello there", Status::Translated),
+            unit("index.html", "200:5", "Bye", Status::Translated),
+            unit("index.html", "300:6", "Gone", Status::Translated),
+        ]);
+        for (pointer, translation) in [
+            ("100:10", "สวัสดี"),
+            ("200:5", "ลาก่อน"),
+            ("300:6", "จากไป"),
+        ] {
+            conn.execute(
+                "UPDATE unit SET translation = ?2 WHERE pointer = ?1",
+                params![pointer, translation],
+            )
+            .unwrap();
+        }
+        let mut fresh = vec![
+            TransUnit::new("index.html", "150:10", UnitKind::Dialogue, "Hello there"),
+            TransUnit::new("index.html", "250:5", UnitKind::Dialogue, "Bye"),
+            TransUnit::new("index.html", "400:3", UnitKind::Dialogue, "New"),
+        ];
+        let ids = rekey_shifted_units(&conn, &mut fresh).unwrap();
+        assert_eq!(fresh[0].translation.as_deref(), Some("สวัสดี"));
+        assert_eq!(fresh[0].status, Status::Translated);
+        assert_eq!(fresh[1].translation.as_deref(), Some("ลาก่อน"));
+        assert_eq!(fresh[2].translation, None);
+        assert_eq!(ids.len(), 2);
+        delete_units(&mut conn, &ids).unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM unit", [], |row| row.get(0))
+            .unwrap();
+        // The source that vanished keeps its row: never delete work on a guess.
+        assert_eq!(left, 1);
     }
 
     fn unit(file: &str, ptr: &str, source: &str, status: Status) -> TransUnit {

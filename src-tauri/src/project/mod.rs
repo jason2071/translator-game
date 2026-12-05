@@ -181,18 +181,25 @@ pub fn rescan(project: &mut Project) -> Result<(usize, usize, usize)> {
     if let Some(root) = scan_root {
         let _ = std::fs::remove_dir_all(root);
     }
-    let units = extracted?;
+    let mut units = extracted?;
     let reset_twine_context = project.engine_id == "twine-sugarcube"
         && db::get_meta(&project.conn, "twine_speaker_context_v1")?.is_none();
     if reset_twine_context {
         project.conn.execute("UPDATE unit SET context = NULL WHERE file = 'index.html'", [])?;
     }
+    // A game patch can append bytes to the story (or ship an update), shifting
+    // every later byte pointer. Carry the work to the fresh rows by source
+    // before merging, or the old rows would block the export as stale.
+    let rekeyed = db::rekey_shifted_units(&project.conn, &mut units)?;
     let migrated_characters = if reset_twine_context {
         0
     } else {
         db::migrate_character_contexts(&mut project.conn, &units)?
     };
     let (added, filled) = db::merge_units(&mut project.conn, &units)?;
+    if !rekeyed.is_empty() {
+        db::delete_units(&mut project.conn, &rekeyed)?;
+    }
     if reset_twine_context {
         db::set_meta(&project.conn, "twine_speaker_context_v1", "1")?;
     }
