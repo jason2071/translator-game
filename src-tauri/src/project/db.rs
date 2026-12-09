@@ -2125,7 +2125,7 @@ mod tests {
             1
         );
         // Untranslated rows never match, whatever their source looks like.
-        let mut blank = mem_db(&[unit("a.json", "0:5", "She pauses.", Status::Untranslated)]);
+        let blank = mem_db(&[unit("a.json", "0:5", "She pauses.", Status::Untranslated)]);
         blank
             .execute("UPDATE unit SET translation = NULL", [])
             .unwrap();
