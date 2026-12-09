@@ -2097,6 +2097,30 @@ async fn opencode_cli_models(refresh: bool) -> Result<Vec<ai::cli::CliModel>, St
         .map_err(|error| error.to_string())
 }
 
+/// Start the no-API-key OpenCode device login. The frontend opens the returned
+/// URL, shows the user code, then polls `opencode_device_login_poll`.
+#[tauri::command]
+async fn opencode_device_login_start(
+    state: tauri::State<'_, AppState>,
+) -> Result<ai::opencode_cli::DeviceLogin, String> {
+    ai::opencode_cli::start_device_login(&state.http)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn opencode_device_login_poll(
+    state: tauri::State<'_, AppState>,
+    device_code: String,
+) -> Result<String, String> {
+    match ai::opencode_cli::poll_device_login(&state.http, &device_code).await {
+        Ok(ai::opencode_cli::PollOutcome::SignedIn) => Ok("signed_in".into()),
+        Ok(ai::opencode_cli::PollOutcome::Pending) => Ok("pending".into()),
+        Ok(ai::opencode_cli::PollOutcome::SlowDown) => Ok("slow_down".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// List the models a provider offers (e.g. Ollama's installed models).
 #[tauri::command]
 async fn list_models(
@@ -2203,6 +2227,8 @@ pub fn run() {
             agy_cli_models,
             opencode_cli_version,
             opencode_cli_models,
+            opencode_device_login_start,
+            opencode_device_login_poll,
             list_models,
             set_key,
             has_key,

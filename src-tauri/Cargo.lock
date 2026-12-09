@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "game-translator"
-version = "0.19.23"
+version = "0.19.24"
 dependencies = [
  "aho-corasick",
  "anyhow",

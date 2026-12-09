@@ -57,11 +57,16 @@ impl OpenCodeCli {
             }
         });
         let mut cmd = cli::command(&self.executable, dir);
+        // Do NOT point OPENCODE_DB at this throwaway work dir: newer OpenCode
+        // CLIs store the signed-in credential in the user's real DB
+        // (`credential` table). An override hides it, so every request fails with
+        // "sign-in required" even though the CLI is logged in. The run is already
+        // isolated by the temp working directory, `--pure`, and the deny-all
+        // permission config; sessions are titled "RPGTL translation".
         cmd.env("OPENCODE_CONFIG_CONTENT", config.to_string())
             .env("OPENCODE_PERMISSION", deny.to_string())
             .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
-            .env("OPENCODE_DISABLE_AUTOUPDATE", "1")
-            .env("OPENCODE_DB", dir.join("opencode.db"));
+            .env("OPENCODE_DISABLE_AUTOUPDATE", "1");
         cmd
     }
 
@@ -323,11 +328,15 @@ fn classify(details: &str) -> Failure {
         "statuscode\":429",
     ]) {
         Failure::Quota
+    } else if has(&["missing api key", "invalid api key", "api key"]) {
+        // The CLI is signed in, but this model is paid and needs an API key
+        // (OpenCode's `opencode/*` paid tiers). Sending the user back to
+        // `opencode auth login` just asks for that same key again.
+        Failure::ApiKey
     } else if has(&[
         "unauthorized",
         "unauthenticated",
         "authentication",
-        "api key",
         "credentials",
         "not logged in",
         "statuscode\":401",
@@ -358,6 +367,244 @@ fn terminal_diagnostic(line: &str) -> Option<Failure> {
         Failure::Quota | Failure::Login | Failure::InvalidModel
     )
     .then_some(failure)
+}
+
+const AUTH_URL: &str = "https://opencode.ai/console";
+const AUTH_CLIENT_ID: &str = "opencode-cli";
+
+/// The device-code handshake shown to the user. The app opens
+/// `verification_url`, the user enters `user_code`, and the frontend polls
+/// [`poll_device_login`] until the CLI credential is written.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceLogin {
+    pub verification_url: String,
+    pub user_code: String,
+    pub device_code: String,
+    pub interval: u64,
+    pub expires_in: u64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DeviceCodeResponse {
+    device_code: String,
+    user_code: String,
+    verification_uri_complete: String,
+    expires_in: u64,
+    interval: u64,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DeviceTokenResponse {
+    #[serde(default)]
+    access_token: Option<String>,
+    #[serde(default)]
+    refresh_token: Option<String>,
+    #[serde(default)]
+    expires_in: Option<u64>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// One poll's result. The frontend keeps polling on `Pending`, backs off on
+/// `SlowDown`, and stops on `SignedIn`.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PollOutcome {
+    Pending,
+    SlowDown,
+    SignedIn,
+}
+
+/// Ask OpenCode for a device code (`opencode auth login` only accepts an API
+/// key for the `opencode` provider; this is the no-key browser/device flow the
+/// TUI's `/connect` uses).
+pub async fn start_device_login(client: &reqwest::Client) -> Result<DeviceLogin> {
+    let response = client
+        .post(format!("{AUTH_URL}/auth/device/code"))
+        .json(&json!({ "client_id": AUTH_CLIENT_ID }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<DeviceCodeResponse>()
+        .await?;
+    let verification_url = if response.verification_uri_complete.starts_with("http") {
+        response.verification_uri_complete
+    } else {
+        format!("https://opencode.ai{}", response.verification_uri_complete)
+    };
+    Ok(DeviceLogin {
+        verification_url,
+        user_code: response.user_code,
+        device_code: response.device_code,
+        interval: response.interval.max(1),
+        expires_in: response.expires_in,
+    })
+}
+
+/// Poll the token endpoint. On success, writes the same `auth.json` credential
+/// the CLI's TUI `/connect` stores, so the existing CLI provider just works.
+pub async fn poll_device_login(client: &reqwest::Client, device_code: &str) -> Result<PollOutcome> {
+    let response = client
+        .post(format!("{AUTH_URL}/auth/device/token"))
+        .json(&json!({
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": device_code,
+            "client_id": AUTH_CLIENT_ID,
+        }))
+        .send()
+        .await?;
+    let token = response.json::<DeviceTokenResponse>().await?;
+    if let (Some(access), Some(refresh), Some(expires_in)) =
+        (token.access_token, token.refresh_token, token.expires_in)
+    {
+        let (account_id, email) = fetch_account(client, &access).await;
+        let (org_id, org_name) = fetch_org(client, &access).await;
+        write_auth_credential(&access, &refresh, expires_in, &account_id, &email, &org_id, &org_name)?;
+        return Ok(PollOutcome::SignedIn);
+    }
+    match token.error.as_deref() {
+        Some("authorization_pending") => Ok(PollOutcome::Pending),
+        Some("slow_down") => Ok(PollOutcome::SlowDown),
+        Some(error) => Err(anyhow::anyhow!("OpenCode login failed: {error}")),
+        None => Err(anyhow::anyhow!("unexpected OpenCode login response")),
+    }
+}
+
+async fn fetch_account(client: &reqwest::Client, access: &str) -> (String, String) {
+    let Ok(response) = client
+        .get(format!("{AUTH_URL}/api/user"))
+        .bearer_auth(access)
+        .send()
+        .await
+    else {
+        return (String::new(), String::new());
+    };
+    let Ok(value) = response.json::<Value>().await else {
+        return (String::new(), String::new());
+    };
+    (
+        value.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+        value.get("email").and_then(Value::as_str).unwrap_or_default().to_string(),
+    )
+}
+
+async fn fetch_org(client: &reqwest::Client, access: &str) -> (String, String) {
+    let Ok(response) = client
+        .get(format!("{AUTH_URL}/api/orgs"))
+        .bearer_auth(access)
+        .send()
+        .await
+    else {
+        return (String::new(), String::new());
+    };
+    let Ok(value) = response.json::<Value>().await else {
+        return (String::new(), String::new());
+    };
+    let mut orgs: Vec<(String, String)> = value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    (
+                        item.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        item.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    orgs.sort();
+    orgs.into_iter()
+        .next()
+        .map(|(name, id)| (id, name))
+        .unwrap_or_default()
+}
+
+/// Merge the new OAuth credential into `~/.local/share/opencode/auth.json`,
+/// keeping every other provider entry (e.g. `opencode-go`) untouched.
+fn write_auth_credential(
+    access: &str,
+    refresh: &str,
+    expires_in: u64,
+    account_id: &str,
+    email: &str,
+    org_id: &str,
+    org_name: &str,
+) -> Result<()> {
+    write_auth_credential_at(
+        &auth_path()?,
+        access,
+        refresh,
+        expires_in,
+        account_id,
+        email,
+        org_id,
+        org_name,
+    )
+}
+
+fn write_auth_credential_at(
+    path: &Path,
+    access: &str,
+    refresh: &str,
+    expires_in: u64,
+    account_id: &str,
+    email: &str,
+    org_id: &str,
+    org_name: &str,
+) -> Result<()> {
+    let mut root: serde_json::Map<String, Value> = match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| anyhow::anyhow!("existing OpenCode auth file is invalid: {error}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(error) => return Err(error.into()),
+    };
+    let mut metadata = serde_json::Map::new();
+    metadata.insert("server".into(), Value::String(AUTH_URL.into()));
+    for (key, value) in [
+        ("accountID", account_id),
+        ("email", email),
+        ("orgID", org_id),
+        ("orgName", org_name),
+    ] {
+        if !value.is_empty() {
+            metadata.insert(key.into(), Value::String(value.into()));
+        }
+    }
+    let credential = json!({
+        "type": "oauth",
+        "methodID": "device",
+        "access": access,
+        "refresh": refresh,
+        "expires": now_ms() + expires_in.saturating_mul(1000),
+        "metadata": metadata,
+    });
+    root.insert("opencode".into(), credential);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(&Value::Object(root))?;
+    crate::engine::write_atomic(path, text.as_bytes())?;
+    Ok(())
+}
+
+fn auth_path() -> Result<PathBuf> {
+    let home = env::var_os("USERPROFILE")
+        .or_else(|| env::var_os("HOME"))
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("cannot locate the home directory"))?;
+    let data = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".local").join("share"));
+    Ok(data.join("opencode").join("auth.json"))
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn find_executable() -> Option<PathBuf> {
@@ -449,6 +696,41 @@ mod tests {
     }
 
     #[test]
+    fn device_login_writes_an_oauth_credential_and_keeps_other_providers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("auth.json");
+        std::fs::write(&path, r#"{"opencode-go":{"type":"api","key":"keep-me"}}"#).unwrap();
+        write_auth_credential_at(
+            &path,
+            "access-token",
+            "refresh-token",
+            600,
+            "account-1",
+            "user@example.com",
+            "org-1",
+            "Example Org",
+        )
+        .unwrap();
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["opencode-go"]["key"], "keep-me");
+        let credential = &value["opencode"];
+        assert_eq!(credential["type"], "oauth");
+        assert_eq!(credential["methodID"], "device");
+        assert_eq!(credential["access"], "access-token");
+        assert_eq!(credential["refresh"], "refresh-token");
+        assert_eq!(
+            credential["metadata"]["server"],
+            "https://opencode.ai/console"
+        );
+        assert_eq!(credential["metadata"]["accountID"], "account-1");
+        assert_eq!(credential["metadata"]["email"], "user@example.com");
+        assert_eq!(credential["metadata"]["orgID"], "org-1");
+        assert_eq!(credential["metadata"]["orgName"], "Example Org");
+        assert!(credential["expires"].as_u64().unwrap() > 0);
+    }
+
+    #[test]
     fn catalog_groups_confirmed_free_paid_and_unverified_models() {
         let catalog = r#"
 opencode/big-pickle
@@ -499,6 +781,9 @@ opencode/image
         let auth = r#"{"type":"error","error":{"data":{"statusCode":401}}}"#;
         assert_eq!(parse_answer(quota, "", false), Err(Failure::Quota));
         assert_eq!(parse_answer(auth, "", false), Err(Failure::Login));
+        let missing_key =
+            r#"{"type":"error","error":{"data":{"statusCode":401,"message":"Missing API key."}}}"#;
+        assert_eq!(parse_answer(missing_key, "", false), Err(Failure::ApiKey));
         assert_eq!(
             parse_answer(r#"{"type":"tool_use"}"#, "", true),
             Err(Failure::Setup)

@@ -196,6 +196,15 @@ export interface CliModel {
   pricing?: "free" | "paid" | "unverified";
 }
 
+/** The browser/device handshake for OpenCode's no-API-key login. */
+export interface OpenCodeDeviceLogin {
+  verificationUrl: string;
+  userCode: string;
+  deviceCode: string;
+  interval: number;
+  expiresIn: number;
+}
+
 export interface TranslateScope {
   ids?: number[];
   filter?: UnitFilter;
@@ -360,6 +369,9 @@ export const api = {
   agyCliModels: () => invoke<CliModel[]>("agy_cli_models"),
   opencodeCliVersion: () => invoke<string>("opencode_cli_version"),
   opencodeCliModels: (refresh: boolean) => invoke<CliModel[]>("opencode_cli_models", { refresh }),
+  opencodeDeviceLoginStart: () => invoke<OpenCodeDeviceLogin>("opencode_device_login_start"),
+  opencodeDeviceLoginPoll: (deviceCode: string) =>
+    invoke<string>("opencode_device_login_poll", { deviceCode }),
   listModels: (config: ProviderConfig) =>
     invoke<string[]>("list_models", { config }),
 

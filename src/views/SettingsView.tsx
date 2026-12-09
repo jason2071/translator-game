@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
-import { api, type CliModel, type ProviderKind } from "../ipc";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { api, type CliModel, type OpenCodeDeviceLogin, type ProviderKind } from "../ipc";
 import { isCliProvider, PROVIDER_LABELS, PROVIDER_KINDS, useSettings } from "../settings";
 
 const UPDATES_ENABLED = !import.meta.env.DEV;
@@ -17,11 +18,29 @@ const TRANSLATION_STYLES = [
   { value: "concise", label: "Concise", description: "Short, informal lines close to source length" },
 ] as const;
 
-const MODEL_PRICE_GROUPS = [
-  ["free", "Free"],
-  ["paid", "Paid"],
-  ["unverified", "Price unverified"],
+// Keep the three credential worlds apart: a Go subscription, an API key, and
+// the free quota are billed (and fail) differently, so never mix them in one
+// optgroup.
+const MODEL_GROUPS = [
+  { key: "go", label: "Go — OpenCode Go subscription" },
+  { key: "api", label: "API — API key or credits" },
+  { key: "free", label: "Free — OpenCode free quota" },
 ] as const;
+
+/** The OpenCode CLI catalog also lists every other provider the CLI knows
+ * (OpenRouter, Copilot, …); those have their own tabs in this app, so keep the
+ * OpenCode dropdown to OpenCode's own models only. */
+function isOpenCodeModel(model: CliModel) {
+  return model.id.startsWith("opencode/") || model.id.startsWith("opencode-go/");
+}
+
+function modelGroup(model: CliModel) {
+  if (model.id.startsWith("opencode-go/")) return "go";
+  if (model.id.startsWith("opencode/")) {
+    return model.pricing === "free" ? "free" : "api";
+  }
+  return "other";
+}
 
 /** Reasoning-effort values accepted by each CLI (from their own --help/config). */
 const CLI_EFFORTS: Partial<Record<ProviderKind, string[]>> = {
@@ -44,6 +63,10 @@ export default function SettingsView() {
   const [hasKey, setHasKey] = useState(false);
   const [test, setTest] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
+  const [loginNote, setLoginNote] = useState<string | null>(null);
+  const [deviceLogin, setDeviceLogin] = useState<OpenCodeDeviceLogin | null>(null);
+  const loginGeneration = useRef(0);
+  const loginTimer = useRef<number | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
   const [modelsErr, setModelsErr] = useState<string | null>(null);
@@ -115,9 +138,19 @@ export default function SettingsView() {
     return () => { active = false; };
   }, [editing, cliReady, cliRefresh]);
 
+  useEffect(() => () => {
+    loginGeneration.current += 1;
+    if (loginTimer.current !== null) {
+      window.clearTimeout(loginTimer.current);
+      loginTimer.current = null;
+    }
+  }, []);
+
   useEffect(() => {
     setKeyInput("");
     setTest(null);
+    stopLoginPolling();
+    setLoginNote(null);
     setModels([]);
     setModelsErr(null);
     if (needsKey) api.hasKey(editing).then(setHasKey);
@@ -161,6 +194,56 @@ export default function SettingsView() {
       setTest(`✗ ${String(e)}`);
     } finally {
       setTesting(false);
+    }
+  }
+  function stopLoginPolling() {
+    loginGeneration.current += 1;
+    if (loginTimer.current !== null) {
+      window.clearTimeout(loginTimer.current);
+      loginTimer.current = null;
+    }
+    setDeviceLogin(null);
+  }
+
+  async function signInOpenCode() {
+    stopLoginPolling();
+    setLoginNote(null);
+    const generation = loginGeneration.current;
+    try {
+      const login = await api.opencodeDeviceLoginStart();
+      if (generation !== loginGeneration.current) return;
+      setDeviceLogin(login);
+      openUrl(login.verificationUrl).catch(() => {});
+      const started = Date.now();
+      let interval = Math.max(1, login.interval);
+      const tick = async () => {
+        if (generation !== loginGeneration.current) return;
+        if (Date.now() - started > login.expiresIn * 1000) {
+          setDeviceLogin(null);
+          setLoginNote("✗ Login code expired — click Sign in again.");
+          return;
+        }
+        try {
+          const result = await api.opencodeDeviceLoginPoll(login.deviceCode);
+          if (generation !== loginGeneration.current) return;
+          if (result === "signed_in") {
+            setDeviceLogin(null);
+            setLoginNote("✓ Signed in. Press Test.");
+            setCliCheck((current) => current + 1);
+            return;
+          }
+          if (result === "slow_down") interval += 5;
+        } catch (e) {
+          if (generation !== loginGeneration.current) return;
+          setDeviceLogin(null);
+          setLoginNote(`✗ ${String(e)}`);
+          return;
+        }
+        loginTimer.current = window.setTimeout(tick, interval * 1000);
+      };
+      loginTimer.current = window.setTimeout(tick, interval * 1000);
+    } catch (e) {
+      setLoginNote(`✗ ${String(e)}`);
     }
   }
 
@@ -242,11 +325,32 @@ export default function SettingsView() {
                 <option value={cfg.model}>{cfg.model} (Saved)</option>
               )}
               {editing === "opencode-cli"
-                ? MODEL_PRICE_GROUPS.map(([price, label]) => {
-                  const group = cliModels.filter((model) => (model.pricing ?? "unverified") === price);
-                  return group.length > 0 && (
-                    <optgroup key={price} label={label}>
-                      {group.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
+                ? MODEL_GROUPS.map(({ key, label }) => {
+                  const group = cliModels.filter(
+                    (model) => isOpenCodeModel(model) && modelGroup(model) === key,
+                  );
+                  return (
+                    <optgroup key={key} label={label}>
+                      {group.length === 0 ? (
+                        <option disabled>
+                          {key === "go"
+                            ? "Subscribe to OpenCode Go to unlock these models"
+                            : "No models returned"}
+                        </option>
+                      ) : (
+                        group.map(({ id, displayName }) => (
+                          <option key={id} value={id}>
+                            {key === "go"
+                              ? "[Go] "
+                              : key === "api"
+                                ? "[API] "
+                                : key === "free"
+                                  ? "[Free] "
+                                  : `[${id.split("/")[0]}] `}
+                            {displayName}
+                          </option>
+                        ))
+                      )}
                     </optgroup>
                   );
                 })
@@ -277,6 +381,15 @@ export default function SettingsView() {
           </button>
         </div>
 
+        {editing === "opencode-cli" && (
+          <>
+            <span />
+            <span className="hint models-hint">
+              Only OpenCode models: Go = subscription · API = API key or credits · Free = free quota.
+            </span>
+          </>
+        )}
+
         {modelError && (
           <>
             <span />
@@ -291,10 +404,38 @@ export default function SettingsView() {
               <span role="status" className={currentStatus?.ok ? "ok-msg" : "hint"}>
                 {currentStatus?.text ?? "Checking CLI…"}
               </span>
+              {editing === "opencode-cli" && (
+                <button type="button" className="ghost" onClick={signInOpenCode} disabled={!currentStatus}>
+                  Sign in
+                </button>
+              )}
               <button type="button" className="ghost" onClick={() => setCliCheck((current) => current + 1)} disabled={!currentStatus}>
                 Check
               </button>
             </div>
+            {deviceLogin && (
+              <>
+                <span />
+                <div className="key-row" role="status">
+                  <span className="hint">
+                    Enter code <b>{deviceLogin.userCode}</b> on the OpenCode page. Waiting…
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => openUrl(deviceLogin.verificationUrl).catch(() => {})}
+                  >
+                    Open page
+                  </button>
+                </div>
+              </>
+            )}
+            {loginNote && (
+              <>
+                <span />
+                <span className="hint models-hint" role="status">{loginNote}</span>
+              </>
+            )}
           </>
         )}
 

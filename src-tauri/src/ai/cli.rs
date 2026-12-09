@@ -39,6 +39,10 @@ pub enum Failure {
     Missing,
     Setup,
     Login,
+    /// The CLI is installed and signed in, but the selected model needs an API
+    /// key (OpenCode's paid models). Distinct from `Login` so the UI does not
+    /// send the user back to a sign-in flow that cannot fix it.
+    ApiKey,
     Quota,
     Timeout,
     Cancelled,
@@ -63,6 +67,10 @@ impl Failure {
             Self::Missing => write!(f, "{name} not found. Install it and restart RPGTL."),
             Self::Setup => write!(f, "{name} could not start. Check for a CLI update and verify the sandbox setup."),
             Self::Login => write!(f, "{name} sign-in required. Run {login} and try again."),
+            Self::ApiKey => write!(
+                f,
+                "{name} needs an API key for the selected model. Pick a free model or create a key at opencode.ai/auth."
+            ),
             Self::Quota => write!(f, "{name} usage limit reached. Try again when the quota resets."),
             Self::Timeout => write!(f, "{name} timed out."),
             Self::Cancelled => write!(f, "{name} cancelled."),
