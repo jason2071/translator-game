@@ -277,14 +277,18 @@ function FilterBar() {
   // button sits next to the "N shown" count it acts on, and only exists while
   // a search or character filter narrows the grid.
   async function retranslateMatches() {
+    const scope = filter.noContext
+      ? "the lines with no character"
+      : filter.context
+        ? `all ${total} line(s) of "${filter.context}"`
+        : null;
     const ok = await ask(
-      filter.context
-        ? `Re-translate all ${total} line(s) of "${filter.context}"? ` +
-            `This overwrites their current translations.`
+      scope
+        ? `Re-translate ${scope}? This overwrites their current translations.`
         : `Re-translate all ${total} unit(s) matching this search? ` +
             `This overwrites their current translations.`,
       {
-        title: filter.context ? "Re-translate this character?" : "Re-translate search matches?",
+        title: scope ? "Re-translate this character?" : "Re-translate search matches?",
         kind: "warning",
       }
     );
@@ -294,7 +298,7 @@ function FilterBar() {
     // backend pages it and overrides limit/offset itself.
     void run({ filter, overwrite: true });
   }
-  const canRetranslate = (filter.search || filter.context) && total > 0 && !running;
+  const canRetranslate = (filter.search || filter.context || filter.noContext) && total > 0 && !running;
 
   return (
     <div className="searchbar">

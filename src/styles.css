@@ -1682,9 +1682,13 @@ code {
 .gloss-ai-bar .gloss-provider {
   max-width: 15rem;
 }
-.gloss-model {
-  min-width: 10rem;
-  max-width: 15rem;
+/* The model is not chosen here (it comes from Settings); this is a read-only
+   hint so it is obvious which one this screen will use. */
+.gloss-ai-bar .hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* The modal's four screens as tabs. Each is a full screen of controls, so
    stacking them as collapsibles made the page jump as they folded open/shut.

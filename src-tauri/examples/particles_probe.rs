@@ -48,7 +48,7 @@ async fn run(model: &str, particles: bool) -> Vec<Option<String>> {
         ("Hiroshi".to_string(), "male".to_string()),
         ("Narrator".to_string(), "neutral".to_string()),
     ];
-    let extra = gender_directive(&chars, "Thai", particles);
+    let extra = gender_directive(&chars, "Thai", particles, ai::prompt::FirstPerson::Gendered);
     println!("--- directive (particles={particles}) ---");
     println!("{}\n", extra.clone().unwrap_or_else(|| "(none)".into()));
 

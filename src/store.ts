@@ -41,6 +41,10 @@ interface AppStore {
   setEra: (era: string) => Promise<void>;
   setTranslateNames: (on: boolean) => Promise<void>;
   setPoliteParticles: (on: boolean) => Promise<void>;
+  /** Thai first-person pronoun policy: "gender" | "ichan" | "omit". */
+  setFirstPerson: (mode: string) => Promise<void>;
+  /** Thai second-person policy: "context" | "khun". */
+  setSecondPerson: (mode: string) => Promise<void>;
   setFilter: (patch: Partial<UnitFilter>) => Promise<void>;
   reloadUnits: () => Promise<void>;
   refreshMeta: () => Promise<void>;
@@ -173,6 +177,19 @@ export const useStore = create<AppStore>((set, get) => ({
     const p = get().project;
     if (p) set({ project: { ...p, translateNames: on } });
     api.setTranslateNames(on).catch(() => {});
+  },
+
+  setFirstPerson: async (mode) => {
+    // A dropdown (not typed) — update the store and persist immediately.
+    const p = get().project;
+    if (p) set({ project: { ...p, firstPerson: mode } });
+    api.setFirstPerson(mode).catch(() => {});
+  },
+
+  setSecondPerson: async (mode) => {
+    const p = get().project;
+    if (p) set({ project: { ...p, secondPerson: mode } });
+    api.setSecondPerson(mode).catch(() => {});
   },
 
   setPoliteParticles: async (on) => {

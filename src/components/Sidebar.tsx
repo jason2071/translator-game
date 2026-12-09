@@ -12,6 +12,10 @@ import type { AppNotice } from "../notice";
 
 type Panel = "none" | "glossary" | "lint" | "settings";
 
+/** `<select>` value for the "belongs to no character" filter row. Only ever a
+ *  control value — the backend receives `noContext: true`, not this string. */
+const NO_CHARACTER = "__no_character__";
+
 export function Sidebar({
   openPanel,
   collapsed,
@@ -248,10 +252,20 @@ export function Sidebar({
             <select
               className="sb-select"
               aria-label="Filter by character"
-              value={filter.context ?? ""}
-              onChange={(e) => setFilter({ context: e.target.value || undefined })}
+              value={filter.noContext ? NO_CHARACTER : filter.context ?? ""}
+              onChange={(e) => {
+                const value = e.target.value;
+                // The "no character" row is a sentinel in the <select> only; the
+                // backend gets an explicit flag, never a magic context string.
+                setFilter(
+                  value === NO_CHARACTER
+                    ? { context: undefined, noContext: true }
+                    : { context: value || undefined, noContext: false }
+                );
+              }}
             >
               <option value="">All characters</option>
+              <option value={NO_CHARACTER}>No character (narration / UI)</option>
               {characters.map((c) => (
                 <option key={c.name} value={c.name}>
                   {c.name}

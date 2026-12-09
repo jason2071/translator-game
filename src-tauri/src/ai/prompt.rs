@@ -362,29 +362,64 @@ pub fn norm_gender(g: &str) -> &'static str {
     }
 }
 
+/// How the Run prompt picks the Thai first-person pronoun.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstPerson {
+    /// Follow each speaker's gender: male → ผม, female → ฉัน / ดิฉัน.
+    Gendered,
+    /// ฉัน for every speaker, male or female. A game does not need the gendered
+    /// distinction, and ฉัน is the one form that fits a cast of any gender.
+    AlwaysIChan,
+    /// Never name the self — drop the pronoun where the meaning survives.
+    Omit,
+}
+
+/// Map a stored `first_person` meta value to its mode. Unknown or absent values
+/// keep the gendered default, so existing projects behave exactly as before.
+pub fn first_person_from(value: &str) -> FirstPerson {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "ichan" | "i-chan" | "ฉัน" => FirstPerson::AlwaysIChan,
+        "omit" | "none" => FirstPerson::Omit,
+        _ => FirstPerson::Gendered,
+    }
+}
+
 /// A system directive about Thai gendered speech, driven by the project's
 /// speaker→gender map. Thai-only (this is Thai's specific failure mode: a model
 /// guesses the particle and often mis-genders it); `None` for other targets.
 /// `chars` is `(name, gender)`.
 ///
 /// `particles` is the project's **Polite particles** toggle:
-/// - **on** — match the sentence-final particle (ครับ / ค่ะ·คะ) *and* the
-///   first-person pronoun (ผม / ฉัน·ดิฉัน) to the speaker.
-/// - **off** — ban the final particles outright and keep only the pronouns. The
-///   ban has to be stated, not merely left unsaid: with no directive a model
-///   sprinkles ครับ/ค่ะ on its own, which is the whole complaint.
+/// - **on** — match the sentence-final particle (ครับ / ค่ะ·คะ) to the speaker.
+/// - **off** — ban the final particles outright. The ban has to be stated, not
+///   merely left unsaid: with no directive a model sprinkles ครับ/ค่ะ on its own,
+///   which is the whole complaint.
+///
+/// `first` is the project's **first-person** setting: the particles always follow
+/// the speaker's gender, but the pronoun can be forced to ฉัน or dropped, so a
+/// game cast of mixed genders keeps one consistent voice.
 pub fn gender_directive(
     chars: &[(String, String)],
     target_lang: &str,
     particles: bool,
+    first: FirstPerson,
 ) -> Option<String> {
     if !is_thai(target_lang) {
         return None;
     }
-    let unknown = " When the speaker or gender is unknown, omit the first-person pronoun when the meaning remains clear; otherwise use ฉัน. Follow known speaker information and context.";
+    let unknown = match first {
+        FirstPerson::Omit => {
+            " When the speaker or gender is unknown, omit the first-person pronoun."
+        }
+        _ => {
+            " When the speaker or gender is unknown, omit the first-person pronoun when the \
+             meaning remains clear; otherwise use ฉัน. Follow known speaker information and \
+             context."
+        }
+    };
     if !particles {
         // Worth sending even with no gendered speaker at all — the ban stands on
-        // its own, and the pronoun map is a bonus when the cast is known.
+        // its own, and the pronoun rule is a bonus when the cast is known.
         let listed: Vec<String> = chars
             .iter()
             .filter(|(n, g)| !n.trim().is_empty() && norm_gender(g) != "neutral")
@@ -396,13 +431,25 @@ pub fn gender_directive(
              instead — the register comes from word choice, not from a trailing particle. This \
              holds for every speaker, however polite or formal the line is.",
         );
-        if !listed.is_empty() {
-            s.push_str(
-                " First-person pronouns are still gendered by the SPEAKER (read each item's \
-                 `ctx`): male → ผม, female → ฉัน / ดิฉัน. Speaker genders: ",
-            );
-            s.push_str(&listed.join(", "));
-            s.push('.');
+        match first {
+            FirstPerson::Gendered => {
+                if !listed.is_empty() {
+                    s.push_str(
+                        " First-person pronouns are still gendered by the SPEAKER (read each \
+                         item's `ctx`): male → ผม, female → ฉัน / ดิฉัน. Speaker genders: ",
+                    );
+                    s.push_str(&listed.join(", "));
+                    s.push('.');
+                }
+            }
+            FirstPerson::AlwaysIChan => s.push_str(
+                " First-person pronoun: always ฉัน, for every speaker, male or female — \
+                 ignore any earlier gendered mapping; never ผม or ดิฉัน.",
+            ),
+            FirstPerson::Omit => s.push_str(
+                " First-person pronoun: omit it whenever the meaning stays clear — never \
+                 ผม, ฉัน or ดิฉัน.",
+            ),
         }
         s.push_str(unknown);
         return Some(s);
@@ -412,20 +459,54 @@ pub fn gender_directive(
         .filter(|(n, _)| !n.trim().is_empty())
         .map(|(n, g)| format!("{}={}", n.trim(), norm_gender(g)))
         .collect();
-    // Only worth sending if at least one speaker is actually gendered.
-    if !chars.iter().any(|(_, g)| norm_gender(g) != "neutral") {
+    // With the gendered default and no gendered speaker there is nothing to map;
+    // an explicit ฉัน / omit choice is still worth sending.
+    if first == FirstPerson::Gendered
+        && !chars.iter().any(|(_, g)| norm_gender(g) != "neutral")
+    {
         return Some(unknown.trim_start().to_string());
     }
+    let pronoun = match first {
+        FirstPerson::Gendered => {
+            "First-person pronouns follow the same map: female → ฉัน / ดิฉัน, male → ผม."
+        }
+        FirstPerson::AlwaysIChan => {
+            "First-person pronoun: always ฉัน, for every speaker, male or female — ignore \
+             any earlier gendered mapping; never ผม or ดิฉัน."
+        }
+        FirstPerson::Omit => {
+            "First-person pronoun: omit it whenever the meaning stays clear — never ผม, \
+             ฉัน or ดิฉัน."
+        }
+    };
     Some(format!(
-        "Thai sentence-final politeness particles and first-person pronouns are gendered by \
-         the SPEAKER, not the listener. Read each item's `ctx` (the speaker) and use this map:\n\
-         - female speaker → final particle ค่ะ / คะ, first-person ฉัน / ดิฉัน\n\
-         - male speaker → final particle ครับ, first-person ผม\n\
-         - neutral or unlisted speaker → no gendered final particle (a neutral ending); do not \
-         add ครับ or ค่ะ\n\
-         Never put a male particle on a female speaker's line or vice-versa. Speaker genders: {}.{}",
-        listed.join(", "), unknown
+        "Thai sentence-final politeness particles follow the SPEAKER, not the listener. Read \
+         each item's `ctx` (the speaker) and use this map:\n\
+         - female speaker → final particle ค่ะ / คะ\n\
+         - male speaker → final particle ครับ\n\
+         - neutral or unlisted speaker → no gendered final particle (a neutral ending); do \
+         not add ครับ or ค่ะ\n\
+         Never put a male particle on a female speaker's line or vice-versa. {pronoun} \
+         Speaker genders: {}.{}",
+        listed.join(", "),
+        unknown
     ))
+}
+
+/// How the Run prompt addresses other characters. `"khun"` = คุณ by default and
+/// never นาย; เธอ / แก stay available where คุณ would read as distant (close
+/// friends, couples, family), which matters in 18+ dialogue. Absent / anything
+/// else leaves the model's own choice in place.
+pub fn address_directive(mode: &str, target_lang: &str) -> Option<String> {
+    if !is_thai(target_lang) || !mode.trim().eq_ignore_ascii_case("khun") {
+        return None;
+    }
+    Some(
+        "Second-person pronouns: address other characters as คุณ by default, and never use \
+         นาย. Keep เธอ or แก only between close friends, couples, and family, where คุณ \
+         would read as distant."
+            .to_string(),
+    )
 }
 
 /// A system directive giving the model a short persona/register note per speaker (who
@@ -1066,7 +1147,7 @@ mod tests {
             ("Mei".to_string(), "female".to_string()),
             ("Hiroshi".to_string(), "male".to_string()),
         ];
-        let d = gender_directive(&chars, "Thai", false).expect("the ban is always worth sending");
+        let d = gender_directive(&chars, "Thai", false, FirstPerson::Gendered).expect("the ban is always worth sending");
         assert!(d.contains("Do NOT use"), "{d}");
         for p in ["ครับ", "ค่ะ", "คะ", "นะคะ", "จ้ะ"] {
             assert!(d.contains(p), "the banned particle {p} must be named: {d}");
@@ -1079,16 +1160,16 @@ mod tests {
         );
 
         // With no gendered speaker the ban still stands (nothing to list, that's all).
-        let bare = gender_directive(&[], "Thai", false).unwrap();
+        let bare = gender_directive(&[], "Thai", false, FirstPerson::Gendered).unwrap();
         assert!(bare.contains("Do NOT use"));
         assert!(bare.contains("otherwise use ฉัน"));
-        assert!(gender_directive(&[], "th-TH", false)
+        assert!(gender_directive(&[], "th-TH", false, FirstPerson::Gendered)
             .unwrap()
             .contains("otherwise use ฉัน"));
         assert!(!bare.contains("Speaker genders"), "nothing to list: {bare}");
 
         // Still Thai-only.
-        assert!(gender_directive(&chars, "English", false).is_none());
+        assert!(gender_directive(&chars, "English", false, FirstPerson::Gendered).is_none());
     }
 
     #[test]
@@ -1098,7 +1179,7 @@ mod tests {
             ("Hiroshi".to_string(), "male".to_string()),
             ("Narrator".to_string(), "neutral".to_string()),
         ];
-        let d = gender_directive(&chars, "Thai", true).unwrap();
+        let d = gender_directive(&chars, "Thai", true, FirstPerson::Gendered).unwrap();
         assert!(d.contains("ครับ") && d.contains("ค่ะ"));
         assert!(d.contains("ผม") && d.contains("ฉัน"));
         assert!(
@@ -1108,16 +1189,59 @@ mod tests {
         );
 
         // Non-Thai target → gendered particles don't apply, nothing added.
-        assert!(gender_directive(&chars, "English", true).is_none());
+        assert!(gender_directive(&chars, "English", true, FirstPerson::Gendered).is_none());
         // All-neutral (or empty) map → nothing worth sending.
         assert!(
-            gender_directive(&[("N".into(), "neutral".into())], "Thai", true)
+            gender_directive(&[("N".into(), "neutral".into())], "Thai", true, FirstPerson::Gendered)
                 .unwrap()
                 .contains("otherwise use ฉัน")
         );
-        assert!(gender_directive(&[], "Thai", true)
+        assert!(gender_directive(&[], "Thai", true, FirstPerson::Gendered)
             .unwrap()
             .contains("otherwise use ฉัน"));
+    }
+
+    #[test]
+    fn first_person_setting_overrides_the_gender_map() {
+        let chars = vec![
+            ("Mei".to_string(), "female".to_string()),
+            ("Hiroshi".to_string(), "male".to_string()),
+        ];
+        // Forced ฉัน: the particle still follows the speaker, the pronoun does not.
+        let d = gender_directive(&chars, "Thai", true, FirstPerson::AlwaysIChan).unwrap();
+        assert!(d.contains("always ฉัน"), "{d}");
+        assert!(d.contains("never ผม or ดิฉัน"), "{d}");
+        assert!(!d.contains("male → ผม"), "no gendered pronoun map: {d}");
+        // The particle map survives, so ครับ/ค่ะ still land on the right speaker.
+        assert!(d.contains("male speaker → final particle ครับ"), "{d}");
+        assert!(d.contains("Hiroshi=male"), "{d}");
+
+        // Omit: no pronoun at all, and the unknown-speaker fallback must not
+        // reintroduce ฉัน.
+        let o = gender_directive(&chars, "Thai", false, FirstPerson::Omit).unwrap();
+        assert!(o.contains("omit it whenever the meaning stays clear"), "{o}");
+        assert!(!o.contains("otherwise use ฉัน"), "{o}");
+
+        // An explicit choice is sent even when the cast carries no gender.
+        let neutral = vec![("N".to_string(), "neutral".to_string())];
+        assert!(gender_directive(&neutral, "Thai", true, FirstPerson::AlwaysIChan)
+            .unwrap()
+            .contains("always ฉัน"));
+        // Non-Thai targets stay untouched.
+        assert!(gender_directive(&chars, "English", true, FirstPerson::AlwaysIChan).is_none());
+
+        assert_eq!(first_person_from(""), FirstPerson::Gendered);
+        assert_eq!(first_person_from("ichan"), FirstPerson::AlwaysIChan);
+        assert_eq!(first_person_from("omit"), FirstPerson::Omit);
+    }
+
+    #[test]
+    fn address_directive_forces_khun_and_keeps_close_forms() {
+        let d = address_directive("khun", "Thai").unwrap();
+        assert!(d.contains("คุณ") && d.contains("never use นาย"), "{d}");
+        assert!(d.contains("เธอ") && d.contains("แก"), "close forms stay: {d}");
+        assert!(address_directive("context", "Thai").is_none());
+        assert!(address_directive("khun", "English").is_none());
     }
 
     #[test]

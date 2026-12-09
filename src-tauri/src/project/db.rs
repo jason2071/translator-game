@@ -546,6 +546,10 @@ pub struct UnitFilter {
     /// Exact speaker/character filter (`context = ?`) — the sidebar's character
     /// dropdown; the value comes from the known cast, not free text.
     pub context: Option<String>,
+    /// Only the units that belong to no character: no speaker at all, or a
+    /// context outside the cast the sidebar dropdown lists (screen text, plugin
+    /// UI, term keys, group/system speakers). The "No character" option.
+    pub no_context: Option<bool>,
     pub untranslated_only: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
@@ -566,8 +570,13 @@ fn row_to_unit(r: &rusqlite::Row) -> rusqlite::Result<TransUnit> {
 }
 
 /// Build the shared `WHERE …` clause + bound args for the unit-grid filters.
-/// Reused by `list_units` and `count_units` so they always agree.
-fn unit_where(filter: &UnitFilter) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
+/// Reused by `list_units` and `count_units` so they always agree. Needs the
+/// connection only for the "no character" option, which compares against the
+/// live cast.
+fn unit_where(
+    conn: &Connection,
+    filter: &UnitFilter,
+) -> Result<(String, Vec<Box<dyn rusqlite::ToSql>>)> {
     let mut sql = String::from(" WHERE 1=1");
     let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
@@ -587,6 +596,28 @@ fn unit_where(filter: &UnitFilter) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
         if !c.is_empty() {
             sql.push_str(" AND context = ?");
             args.push(Box::new(c.clone()));
+        }
+    }
+    // "No character": anything the cast dropdown cannot show. The cast is the
+    // same list the dropdown is built from — dialogue speakers minus group /
+    // system labels — so the two options always partition the grid.
+    if filter.no_context.unwrap_or(false) {
+        let cast: Vec<String> = distinct_speakers(conn)?
+            .into_iter()
+            .filter(|name| !is_non_character_speaker(name))
+            .collect();
+        // An empty cast means every row belongs to "no character", so the
+        // absence clause would be pointless (and `NOT IN ()` is invalid SQL).
+        if cast.is_empty() {
+            sql.push_str(" AND (context IS NULL OR trim(context) = '')");
+        } else {
+            let slots = vec!["?"; cast.len()].join(", ");
+            sql.push_str(&format!(
+                " AND (context IS NULL OR trim(context) = '' OR context NOT IN ({slots}))"
+            ));
+            for name in cast {
+                args.push(Box::new(name));
+            }
         }
     }
     if let Some(q) = &filter.search {
@@ -646,11 +677,11 @@ fn unit_where(filter: &UnitFilter) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
             }
         }
     }
-    (sql, args)
+    Ok((sql, args))
 }
 
 pub fn list_units(conn: &Connection, filter: &UnitFilter) -> Result<Vec<TransUnit>> {
-    let (where_sql, mut args) = unit_where(filter);
+    let (where_sql, mut args) = unit_where(conn, filter)?;
     let mut sql = String::from(
         "SELECT id, file, pointer, kind, context, grp, source, translation, status FROM unit",
     );
@@ -673,7 +704,7 @@ pub fn list_units(conn: &Connection, filter: &UnitFilter) -> Result<Vec<TransUni
 /// Count units matching a filter — the windowed grid's total (scrollbar) size.
 /// Same WHERE as `list_units`, no ORDER/LIMIT/OFFSET.
 pub fn count_units(conn: &Connection, filter: &UnitFilter) -> Result<i64> {
-    let (where_sql, args) = unit_where(filter);
+    let (where_sql, args) = unit_where(conn, filter)?;
     let sql = format!("SELECT COUNT(*) FROM unit{where_sql}");
     let params: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
     Ok(conn.query_row(&sql, params.as_slice(), |r| r.get(0))?)
@@ -685,7 +716,7 @@ pub fn count_units(conn: &Connection, filter: &UnitFilter) -> Result<i64> {
 /// words). Units that already carry a translation (Draft/Translated/Reviewed/Locked)
 /// are left untouched. Reuses the shared `unit_where`. Returns the row count changed.
 pub fn copy_source_to_translation(conn: &Connection, filter: &UnitFilter) -> Result<usize> {
-    let (where_sql, args) = unit_where(filter);
+    let (where_sql, args) = unit_where(conn, filter)?;
     let sql = format!(
         "UPDATE unit SET translation = source, status = 'Draft'{where_sql} \
          AND status IN ('Untranslated', 'Failed')"
@@ -2047,6 +2078,39 @@ mod tests {
         let mut u = TransUnit::new(file, ptr, UnitKind::Dialogue, source);
         u.status = status;
         u
+    }
+
+    #[test]
+    fn no_context_filter_keeps_rows_outside_the_cast() {
+        let row = |ptr: &str, kind: UnitKind, ctx: Option<&str>| {
+            TransUnit::new("a.json", ptr, kind, "line").with_context(ctx.map(str::to_string))
+        };
+        let conn = mem_db(&[
+            row("0:4", UnitKind::Dialogue, Some("Marcus (marcus)")),
+            row("10:4", UnitKind::Dialogue, Some("narrator")),
+            row("20:4", UnitKind::Dialogue, None),
+            row("30:4", UnitKind::Dialogue, Some("")),
+            row("40:4", UnitKind::Term, Some("screen text_manga4")),
+        ]);
+        let count = |f: UnitFilter| count_units(&conn, &f).unwrap();
+        assert_eq!(count(UnitFilter::default()), 5);
+        // The cast dropdown shows Marcus only: "narrator" is a group/system label.
+        assert_eq!(
+            count(UnitFilter {
+                context: Some("Marcus (marcus)".into()),
+                ..Default::default()
+            }),
+            1
+        );
+        // Everything the dropdown cannot reach: no speaker, empty speaker, the
+        // system label, and the screen-text context.
+        assert_eq!(
+            count(UnitFilter {
+                no_context: Some(true),
+                ..Default::default()
+            }),
+            4
+        );
     }
 
     #[test]

@@ -46,6 +46,11 @@ pub struct ProjectInfo {
     /// **Default false** — the Run prompt then bans them outright, since a model
     /// adds them unprompted. Gendered pronouns (ผม / ฉัน) are unaffected.
     pub polite_particles: bool,
+    /// Thai first-person pronoun policy: `"gender"` (per speaker — default),
+    /// `"ichan"` (always ฉัน), or `"omit"`.
+    pub first_person: String,
+    /// Thai second-person policy: `"context"` (default) or `"khun"` (คุณ, never นาย).
+    pub second_person: String,
     pub stats: Stats,
     /// True if this open just extracted the game (fresh project).
     pub freshly_extracted: bool,
@@ -142,6 +147,12 @@ pub fn open_or_create(
     if db::get_meta(&conn, "target_lang")?.is_none() {
         db::set_meta(&conn, "target_lang", target_lang)?;
     }
+    // Era defaults to modern: the selector no longer offers "none", and a
+    // contemporary register is the safe default for a game that never says
+    // otherwise. Picking another era overwrites this once and it sticks.
+    if db::get_meta(&conn, "era")?.is_none() {
+        db::set_meta(&conn, "era", "modern")?;
+    }
 
     Ok((
         Project {
@@ -235,6 +246,10 @@ impl Project {
             polite_particles: db::get_meta(&self.conn, "polite_particles")?
                 .map(|v| v == "1")
                 .unwrap_or(false),
+            // Absent meta keeps the historical behaviour: pronouns per speaker,
+            // no second-person override.
+            first_person: db::get_meta(&self.conn, "first_person")?.unwrap_or_default(),
+            second_person: db::get_meta(&self.conn, "second_person")?.unwrap_or_default(),
             stats: db::stats(&self.conn)?,
             freshly_extracted,
         })

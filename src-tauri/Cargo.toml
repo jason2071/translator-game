@@ -1,6 +1,6 @@
 [package]
 name = "game-translator"
-version = "0.19.25"
+version = "0.19.26"
 description = "Translate RPG and visual-novel games by hand or via AI"
 authors = ["you"]
 edition = "2021"

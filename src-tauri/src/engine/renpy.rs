@@ -1947,10 +1947,12 @@ fn merge_auto_tl_source(
     tl_units
 }
 
-/// True for a `strftime`/date-time template. Translating one can put Thai (or
-/// any non-ASCII) text into a value `time.strftime` later encodes with the C
-/// locale; on Windows that raises `UnicodeEncodeError` (the save-slot crash in
-/// Ren'Py's `FileTime`). `{#file_time}` is Ren'Py's explicit timestamp marker.
+/// True for a `strftime`/date-time or bare-`%` format template. Translating one
+/// can put Thai (or any non-ASCII) text into a value `time.strftime` later
+/// encodes with the C locale; on Windows that raises `UnicodeEncodeError` (the
+/// save-slot crash in Ren'Py's `FileTime`). `{#file_time}` is Ren'Py's explicit
+/// timestamp marker, and a string that is only conversion fields (`%02d`, `%s`)
+/// is machinery the game substitutes into.
 fn is_format_template(source: &str) -> bool {
     let text = source.trim();
     if text.contains("{#file_time}") {
@@ -1958,60 +1960,24 @@ fn is_format_template(source: &str) -> bool {
     }
     let bytes = text.as_bytes();
     let mut codes = 0;
+    let mut specs = 0;
     let mut words = 0;
     let mut in_word = false;
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 1 < bytes.len() {
-            let next = bytes[i + 1];
-            if next == b'%' {
-                i += 2;
-                in_word = false;
-                continue;
-            }
-            if matches!(
-                next,
-                b'a' | b'A'
-                    | b'b'
-                    | b'B'
-                    | b'c'
-                    | b'd'
-                    | b'D'
-                    | b'e'
-                    | b'F'
-                    | b'g'
-                    | b'G'
-                    | b'h'
-                    | b'H'
-                    | b'I'
-                    | b'j'
-                    | b'k'
-                    | b'l'
-                    | b'm'
-                    | b'M'
-                    | b'n'
-                    | b'p'
-                    | b'P'
-                    | b'r'
-                    | b'R'
-                    | b's'
-                    | b'S'
-                    | b't'
-                    | b'T'
-                    | b'u'
-                    | b'U'
-                    | b'V'
-                    | b'w'
-                    | b'W'
-                    | b'x'
-                    | b'X'
-                    | b'y'
-                    | b'Y'
-                    | b'z'
-                    | b'Z'
-            ) {
-                codes += 1;
-                i += 2;
+        if bytes[i] == b'%' {
+            if let Some(len) = percent_conversion(bytes, i) {
+                if len > 2 {
+                    // `%02d`, `%.2f`, `%(name)s` — a printf field, never a
+                    // `strftime` one.
+                    specs += 1;
+                } else if bytes[i + 1] != b'%' {
+                    specs += 1;
+                    if is_strftime_code(bytes[i + 1]) {
+                        codes += 1;
+                    }
+                }
+                i += len;
                 in_word = false;
                 continue;
             }
@@ -2026,7 +1992,88 @@ fn is_format_template(source: &str) -> bool {
         }
         i += 1;
     }
-    codes >= 2 && words <= 3
+    // Nothing but conversion fields and punctuation (`%02d`, `%m/%d/%Y`, `%s`)
+    // is formatting machinery, not prose. Prose that merely carries a field
+    // (`Level %d`, `50% off`) keeps its words and stays translatable.
+    (specs > 0 && words == 0) || (codes >= 2 && words <= 3)
+}
+
+/// True for a `strftime`/`time.strftime` conversion letter.
+fn is_strftime_code(b: u8) -> bool {
+    matches!(
+        b,
+        b'a' | b'A'
+            | b'b'
+            | b'B'
+            | b'c'
+            | b'd'
+            | b'D'
+            | b'e'
+            | b'F'
+            | b'g'
+            | b'G'
+            | b'h'
+            | b'H'
+            | b'I'
+            | b'j'
+            | b'k'
+            | b'l'
+            | b'm'
+            | b'M'
+            | b'n'
+            | b'p'
+            | b'P'
+            | b'r'
+            | b'R'
+            | b's'
+            | b'S'
+            | b't'
+            | b'T'
+            | b'u'
+            | b'U'
+            | b'V'
+            | b'w'
+            | b'W'
+            | b'x'
+            | b'X'
+            | b'y'
+            | b'Y'
+            | b'z'
+            | b'Z'
+    )
+}
+
+/// Length in bytes of the `%` conversion starting at `bytes[i]`, if any.
+/// Accepts both `strftime` fields (`%A`, `%d`) and printf fields (`%02d`,
+/// `%s`, `%.2f`, `%(name)s`) so a template made only of them is recognisable.
+fn percent_conversion(bytes: &[u8], i: usize) -> Option<usize> {
+    debug_assert_eq!(bytes[i], b'%');
+    let mut j = i + 1;
+    if j >= bytes.len() {
+        return None;
+    }
+    if bytes[j] == b'%' {
+        return Some(2);
+    }
+    if bytes[j] == b'(' {
+        j += 1 + bytes[j..].iter().position(|b| *b == b')')?;
+    }
+    while j < bytes.len() && matches!(bytes[j], b'-' | b'+' | b' ' | b'#' | b'0') {
+        j += 1;
+    }
+    while j < bytes.len() && bytes[j].is_ascii_digit() {
+        j += 1;
+    }
+    if j < bytes.len() && bytes[j] == b'.' {
+        j += 1;
+        while j < bytes.len() && bytes[j].is_ascii_digit() {
+            j += 1;
+        }
+    }
+    if j >= bytes.len() || !bytes[j].is_ascii_alphabetic() {
+        return None;
+    }
+    Some(j + 1 - i)
 }
 
 /// Drop date/time format templates from an extraction pass so a later export
@@ -6102,6 +6149,23 @@ define twi = Character(_(\"Both\"))
         assert!(!is_format_template("50% off"));
         assert!(!is_format_template("empty slot"));
         assert!(!is_format_template("Level %d"));
+    }
+
+    #[test]
+    fn skips_bare_format_fields_but_keeps_labelled_percents() {
+        // Fields with no prose around them are machinery, never translatable.
+        assert!(is_format_template("%02d"));
+        assert!(is_format_template("%d"));
+        assert!(is_format_template("%s"));
+        assert!(is_format_template("%.2f"));
+        assert!(is_format_template("%02d/%02d"));
+        assert!(is_format_template("%(count)d"));
+        // A visible percent sign or a label plus a field stays translatable.
+        assert!(!is_format_template("{}%"));
+        assert!(!is_format_template("100%"));
+        assert!(!is_format_template("Save slot %s: [text]"));
+        assert!(!is_format_template("SCENE {:02d}"));
+        assert!(!is_format_template("{} OF {} SCENES UNLOCKED"));
     }
 
     #[test]

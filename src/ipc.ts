@@ -72,6 +72,10 @@ export interface ProjectInfo {
   era: string;
   translateNames: boolean;
   politeParticles: boolean;
+  /** "gender" (per speaker, default) | "ichan" | "omit". */
+  firstPerson: string;
+  /** "context" (default) | "khun". */
+  secondPerson: string;
   stats: Stats;
   freshlyExtracted: boolean;
 }
@@ -118,6 +122,10 @@ export interface UnitFilter {
   matchWholeWord?: boolean;
   /** Exact speaker/character filter — the sidebar cast dropdown. */
   context?: string;
+  /** Only units belonging to no character: no speaker, or a context outside the
+   *  cast (screen text, plugin UI, term keys) — the sidebar's "No character"
+   *  option. Mutually exclusive with `context`. */
+  noContext?: boolean;
   untranslatedOnly?: boolean;
   limit?: number;
   offset?: number;
@@ -282,6 +290,10 @@ export const api = {
   setEra: (era: string) => invoke<void>("set_era", { era }),
   setTranslateNames: (on: boolean) => invoke<void>("set_translate_names", { on }),
   setPoliteParticles: (on: boolean) => invoke<void>("set_polite_particles", { on }),
+  setFirstPerson: (firstPerson: string) =>
+    invoke<void>("set_first_person", { firstPerson }),
+  setSecondPerson: (secondPerson: string) =>
+    invoke<void>("set_second_person", { secondPerson }),
 
   listUnits: (filter: UnitFilter) =>
     invoke<TransUnit[]>("list_units", { filter }),

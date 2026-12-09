@@ -182,47 +182,16 @@ function GlossaryTabs({
   );
 }
 
-// The AI provider + model used by everything on this screen (game-context draft,
-// character classify, term suggestions) — independent of the Run provider.
+// The AI provider used by everything on this screen (game-context draft,
+// character classify, term suggestions) — independent of the Run provider. The
+// model is not chosen here: it always comes from Settings for that provider, so
+// there is one place to change it.
 function GlossaryAiBar() {
   const glossaryProvider = useSettings((s) => s.glossaryProvider);
   const setGlossaryProvider = useSettings((s) => s.setGlossaryProvider);
   // Select the raw model string, never `configFor()` — that builds a fresh object
   // every call, so as a zustand selector it would re-render forever.
   const model = useSettings((s) => s.providers[glossaryProvider]?.model ?? "");
-  const updateProvider = useSettings((s) => s.updateProvider);
-  const [models, setModels] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-
-  // Model lists are per-provider; drop them when the provider changes.
-  useEffect(() => {
-    setModels([]);
-    setErr(null);
-  }, [glossaryProvider]);
-
-  async function refresh() {
-    setLoading(true);
-    setErr(null);
-    try {
-      let list: string[];
-      if (glossaryProvider === "codex-cli") {
-        list = (await api.codexCliModels()).map((model) => model.id);
-      } else if (glossaryProvider === "agy-cli") {
-        list = (await api.agyCliModels()).map((model) => model.id);
-      } else if (glossaryProvider === "opencode-cli") {
-        list = (await api.opencodeCliModels(true)).map((model) => model.id);
-      } else {
-        list = await api.listModels(useSettings.getState().configFor(glossaryProvider));
-      }
-      setModels(list);
-      if (list.length === 0) setErr("No models returned.");
-    } catch (e) {
-      setErr(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }
 
   return (
     <div className="gloss-ai-bar">
@@ -239,49 +208,37 @@ function GlossaryAiBar() {
           </option>
         ))}
       </select>
-      {models.length > 0 ? (
-        <select
-          className="gloss-provider"
-          value={models.includes(model) ? model : ""}
-          onChange={(e) =>
-            e.target.value && updateProvider(glossaryProvider, { model: e.target.value })
-          }
-          title="Model for this provider"
-        >
-          <option value="">— pick one of {models.length} —</option>
-          {models.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <input
-          className="gloss-model"
-          placeholder="model id"
-          value={model}
-          onChange={(e) => updateProvider(glossaryProvider, { model: e.target.value })}
-          title="Model for this provider"
-        />
-      )}
-      <button className="ghost" onClick={refresh} disabled={loading}>
-        <Icon name="retry" size={14} className={loading ? "spin" : undefined} /> Models
-      </button>
-      {err && <span className="error">{err}</span>}
+      <span className="hint" title="The model comes from Settings for this provider">
+        {model ? `model: ${model}` : "no model yet — set one in Settings"}
+      </span>
     </div>
   );
 }
 
 // Setting-era presets. The value is the key the backend maps to a register
-// directive (see `ai::prompt::era_directive`); "" = none (rely on game context).
+// directive (see `ai::prompt::era_directive`). Modern leads because it is the
+// default: a project is seeded with "modern" on open, and there is no "none".
 const ERA_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "Era: none" },
+  { value: "modern", label: "Modern (ปัจจุบัน)" },
+  { value: "scifi", label: "Sci-fi / Future (ไซไฟ)" },
   { value: "ancient", label: "Ancient / Epic (โบราณ)" },
   { value: "medieval", label: "Medieval / Fantasy (ยุคกลาง)" },
   { value: "wuxia", label: "Wuxia / Xianxia (กำลังภายใน)" },
   { value: "samurai", label: "Feudal Japan (ซามูไร)" },
-  { value: "modern", label: "Modern (ปัจจุบัน)" },
-  { value: "scifi", label: "Sci-fi / Future (ไซไฟ)" },
+];
+
+// Thai pronoun settings, per project (they drive the Run prompt's speech/register
+// directives). Kept next to Era because they answer the same question: how does
+// this setting talk?
+const FIRST_PERSON_OPTIONS: { value: string; label: string }[] = [
+  { value: "gender", label: "I: ตามเพศ" },
+  { value: "ichan", label: "I: ฉัน (ทุกคน)" },
+  { value: "omit", label: "I: ไม่ใช้" },
+];
+
+const SECOND_PERSON_OPTIONS: { value: string; label: string }[] = [
+  { value: "context", label: "You: ตามบริบท" },
+  { value: "khun", label: "You: คุณ" },
 ];
 
 // Per-project game context (lore/setting) — stored in the project DB and fed to
@@ -293,6 +250,11 @@ function GameContextPanel() {
   const project = useStore((s) => s.project);
   const setGameContext = useStore((s) => s.setGameContext);
   const setEra = useStore((s) => s.setEra);
+  const setFirstPerson = useStore((s) => s.setFirstPerson);
+  const setSecondPerson = useStore((s) => s.setSecondPerson);
+  // The pronoun overrides are modern-Thai choices; an archaic era dictates its
+  // own set (ข้า/เจ้า/ท่าน), so they are disabled there rather than fighting it.
+  const modernEra = !project || ["", "modern", "scifi"].includes(project.era ?? "");
   // Provider/model for "AI draft" is picked in the always-visible bar at the top
   // of this screen (GlossaryAiBar) — shared with characters + term suggestions.
   const glossaryConfig = useSettings((s) => s.glossaryConfig);
@@ -336,11 +298,45 @@ function GameContextPanel() {
         <div className="gloss-context-actions">
           <select
             className="gloss-provider"
-            value={project.era ?? ""}
+            value={project.era || "modern"}
             onChange={(e) => setEra(e.target.value)}
             title="Setting era — seeds period-appropriate register/pronouns (e.g. ancient → ข้า/เจ้า) into the AI prompt on every Run"
           >
             {ERA_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <select
+            className="gloss-provider"
+            value={project.firstPerson || "gender"}
+            onChange={(e) => setFirstPerson(e.target.value)}
+            disabled={!modernEra}
+            title={
+              modernEra
+                ? "First-person pronoun — ตามเพศ (male ผม / female ฉัน) or ฉัน for every speaker, so a mixed cast keeps one voice. ไม่ใช้ = drop it when the meaning survives"
+                : "ใช้กับยุค Modern / Sci-fi เท่านั้น — ยุคอื่นใช้สรรพนามตามยุค (ข้า/เจ้า/ท่าน)"
+            }
+          >
+            {FIRST_PERSON_OPTIONS.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          <select
+            className="gloss-provider"
+            value={project.secondPerson || "context"}
+            onChange={(e) => setSecondPerson(e.target.value)}
+            disabled={!modernEra}
+            title={
+              modernEra
+                ? "How characters address each other — ตามบริบท leaves it to the model; คุณ uses คุณ by default, never นาย, while เธอ / แก stay for close relationships"
+                : "ใช้กับยุค Modern / Sci-fi เท่านั้น — ยุคอื่นใช้สรรพนามตามยุค (ข้า/เจ้า/ท่าน)"
+            }
+          >
+            {SECOND_PERSON_OPTIONS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
               </option>

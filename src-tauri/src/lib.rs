@@ -203,6 +203,28 @@ fn set_polite_particles(on: bool, state: tauri::State<AppState>) -> Result<(), S
     })
 }
 
+/// How the Run prompt picks the Thai first-person pronoun: `"gender"` (follow
+/// each speaker's gender — the default), `"ichan"` (always ฉัน, for every
+/// speaker), or `"omit"` (drop it where the meaning survives). Persisted
+/// per-project. See `ai::prompt::first_person_from`.
+#[tauri::command]
+fn set_first_person(first_person: String, state: tauri::State<AppState>) -> Result<(), String> {
+    with_project(&state, |p| {
+        project::db::set_meta(&p.conn, "first_person", &first_person)
+    })
+}
+
+/// How the Run prompt addresses other characters: `"context"` (leave the model's
+/// choice — the default) or `"khun"` (คุณ by default, never นาย, while เธอ / แก
+/// stay for close relationships). Persisted per-project.
+/// See `ai::prompt::address_directive`.
+#[tauri::command]
+fn set_second_person(second_person: String, state: tauri::State<AppState>) -> Result<(), String> {
+    with_project(&state, |p| {
+        project::db::set_meta(&p.conn, "second_person", &second_person)
+    })
+}
+
 // --- grid browse & edit ---------------------------------------------------
 
 #[tauri::command]
@@ -1120,6 +1142,8 @@ async fn translate_units(
         characters,
         personas,
         polite_particles,
+        first_person,
+        second_person,
     ) = {
         let guard = state.project.lock().unwrap();
         let proj = guard.as_ref().ok_or("no project is open")?;
@@ -1353,6 +1377,16 @@ async fn translate_units(
             .flatten()
             .map(|v| v == "1")
             .unwrap_or(false);
+        // Thai pronoun choices: who the speaker says "I" as ("gender" | "ichan" |
+        // "omit") and how they address others ("context" | "khun").
+        let first_person = project::db::get_meta(&proj.conn, "first_person")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let second_person = project::db::get_meta(&proj.conn, "second_person")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
 
         (
             to_ai,
@@ -1367,6 +1401,8 @@ async fn translate_units(
             characters,
             personas,
             polite_particles,
+            first_person,
+            second_person,
         )
     };
 
@@ -1416,9 +1452,24 @@ async fn translate_units(
         if let Some(dir) = ai::prompt::style_directive(&tone, &target_lang) {
             parts.push(dir);
         }
-        if let Some(dir) = ai::prompt::gender_directive(&characters, &target_lang, polite_particles)
+        // The first/second-person overrides are modern-Thai choices. An archaic
+        // era dictates its own pronoun set (ข้า / เจ้า / ท่าน), so the overrides
+        // only apply where they cannot fight it.
+        let modern_era = matches!(era.trim(), "" | "modern" | "scifi");
+        let first_person = if modern_era {
+            ai::prompt::first_person_from(&first_person)
+        } else {
+            ai::prompt::FirstPerson::Gendered
+        };
+        if let Some(dir) =
+            ai::prompt::gender_directive(&characters, &target_lang, polite_particles, first_person)
         {
             parts.push(dir);
+        }
+        if modern_era {
+            if let Some(dir) = ai::prompt::address_directive(&second_person, &target_lang) {
+                parts.push(dir);
+            }
         }
         if let Some(dir) = ai::prompt::persona_directive(&personas, &target_lang) {
             parts.push(dir);
@@ -2191,6 +2242,8 @@ pub fn run() {
             set_era,
             set_translate_names,
             set_polite_particles,
+            set_first_person,
+            set_second_person,
             list_units,
             count_units,
             copy_source_to_translation,
