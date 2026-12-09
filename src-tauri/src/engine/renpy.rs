@@ -97,7 +97,7 @@ impl GameEngine for RenpyEngine {
         // No base scripts at all: the `tl/` tree is all there is.
         if rpys.is_empty() && !tl_units.is_empty() {
             harvest_common_ui(root, &dir, &mut tl_units)?;
-            return Ok(tl_units);
+            return Ok(without_format_templates(tl_units));
         }
         // Still nothing translatable. Fail the import with an actionable message
         // instead of silently producing an empty project (or, worse, importing the
@@ -165,10 +165,10 @@ impl GameEngine for RenpyEngine {
                 tl_units = merge_auto_tl_source(tl_units, units, &tree_olds);
             }
             harvest_common_ui(root, &dir, &mut tl_units)?;
-            return Ok(tl_units);
+            return Ok(without_format_templates(tl_units));
         }
         harvest_common_ui(root, &dir, &mut units)?;
-        Ok(units)
+        Ok(without_format_templates(units))
     }
 
     fn inject(&self, root: &Path, units: &[TransUnit], out_dir: &Path) -> Result<()> {
@@ -1945,6 +1945,97 @@ fn merge_auto_tl_source(
         _ => false,
     }));
     tl_units
+}
+
+/// True for a `strftime`/date-time template. Translating one can put Thai (or
+/// any non-ASCII) text into a value `time.strftime` later encodes with the C
+/// locale; on Windows that raises `UnicodeEncodeError` (the save-slot crash in
+/// Ren'Py's `FileTime`). `{#file_time}` is Ren'Py's explicit timestamp marker.
+fn is_format_template(source: &str) -> bool {
+    let text = source.trim();
+    if text.contains("{#file_time}") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let mut codes = 0;
+    let mut words = 0;
+    let mut in_word = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'%' {
+                i += 2;
+                in_word = false;
+                continue;
+            }
+            if matches!(
+                next,
+                b'a' | b'A'
+                    | b'b'
+                    | b'B'
+                    | b'c'
+                    | b'd'
+                    | b'D'
+                    | b'e'
+                    | b'F'
+                    | b'g'
+                    | b'G'
+                    | b'h'
+                    | b'H'
+                    | b'I'
+                    | b'j'
+                    | b'k'
+                    | b'l'
+                    | b'm'
+                    | b'M'
+                    | b'n'
+                    | b'p'
+                    | b'P'
+                    | b'r'
+                    | b'R'
+                    | b's'
+                    | b'S'
+                    | b't'
+                    | b'T'
+                    | b'u'
+                    | b'U'
+                    | b'V'
+                    | b'w'
+                    | b'W'
+                    | b'x'
+                    | b'X'
+                    | b'y'
+                    | b'Y'
+                    | b'z'
+                    | b'Z'
+            ) {
+                codes += 1;
+                i += 2;
+                in_word = false;
+                continue;
+            }
+        }
+        if bytes[i].is_ascii_alphabetic() {
+            if !in_word {
+                words += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+        i += 1;
+    }
+    codes >= 2 && words <= 3
+}
+
+/// Drop date/time format templates from an extraction pass so a later export
+/// cannot inject translated prose into a `strftime` value.
+fn without_format_templates(units: Vec<TransUnit>) -> Vec<TransUnit> {
+    units
+        .into_iter()
+        .filter(|unit| !is_format_template(&unit.source))
+        .collect()
 }
 
 fn extract_from_tl(
@@ -6001,6 +6092,16 @@ define twi = Character(_(\"Both\"))
             zzz.contains("    old \"%m/%d/%Y\"\n    new \"%d/%m/%Y\""),
             "strftime format kept single-`%`: {zzz}"
         );
+    }
+
+    #[test]
+    fn skips_date_time_format_templates_but_keeps_percent_prose() {
+        assert!(is_format_template("{#file_time}%A, %B %d %Y, %H:%M"));
+        assert!(is_format_template("%m/%d/%Y"));
+        assert!(is_format_template("Date: %m/%d/%Y"));
+        assert!(!is_format_template("50% off"));
+        assert!(!is_format_template("empty slot"));
+        assert!(!is_format_template("Level %d"));
     }
 
     #[test]

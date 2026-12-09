@@ -15,6 +15,11 @@ broken game. `AGENTS.md` points here first for a reason.
 
 ## Index (newest first)
 
+- [[2026-12-09-renpy-strftime-format-translated]] — right-click → Save crashed
+  with `UnicodeEncodeError` after our Thai export translated Ren'Py's
+  `{#file_time}%A, %B %d %Y, %H:%M` strftime template into Thai; repaired the
+  game with a numeric format and taught Ren'Py extraction to skip date/time
+  templates.
 - [[2026-10-01-renpy-xxxfiles-current-dest]] — bedroom **No one** choice
   references an undefined variable already present in the shipped archive;
   compared source and bytecode byte-for-byte, repaired two conditions with
