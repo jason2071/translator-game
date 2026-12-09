@@ -45,6 +45,22 @@ export function Sidebar({
   const [rescanning, setRescanning] = useState(false);
   const [applyingTm, setApplyingTm] = useState(false);
   const [version, setVersion] = useState("");
+  // How many translated rows carry more lines than their source (the sidebar's
+  // QA entry). Recounted whenever the stats change — i.e. after a Run.
+  const [lineMismatchCount, setLineMismatchCount] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    api
+      .countUnits({ lineMismatch: true })
+      .then((n) => {
+        if (alive) setLineMismatchCount(n);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [stats, project.root]);
 
   // Stock game fonts often have no Thai glyphs, so offer to embed a Thai-capable font
   // on export. It stays opt-in so export never changes font files unexpectedly. Shown for the engines whose
@@ -245,6 +261,24 @@ export function Sidebar({
             </button>
           ))}
         </div>
+
+        {/* Also kept while the filter is ON, even at 0: otherwise fixing the last
+            row removes the only control that could turn the filter off. */}
+        {(lineMismatchCount > 0 || filter.lineMismatch) && (
+          <>
+            <div className="sb-section-title">QA</div>
+            <div className="sb-list">
+              <button
+                className={`sb-item${filter.lineMismatch ? " active" : ""}`}
+                onClick={() => setFilter({ lineMismatch: filter.lineMismatch ? undefined : true })}
+                title="Translations with more lines than their source — the model echoed the neighbouring lines. Click a row to trim it by hand, or re-translate the whole set from the grid."
+              >
+                <span className="lbl">Extra lines in translation</span>
+                <span className="count">{lineMismatchCount}</span>
+              </button>
+            </div>
+          </>
+        )}
 
         {characters.length > 0 && (
           <>

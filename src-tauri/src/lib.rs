@@ -1015,6 +1015,17 @@ struct Group {
     ids: Vec<i64>,
 }
 
+/// True when this run re-translates the rows whose translation came back with
+/// extra lines (the sidebar's QA filter). Those runs send no neighbour/box
+/// context — that context is exactly what the model echoed into the answer.
+fn is_overflow_repair(scope: &TranslateScope) -> bool {
+    scope
+        .filter
+        .as_ref()
+        .and_then(|f| f.line_mismatch)
+        .unwrap_or(false)
+}
+
 /// Cancel an in-flight translation run.
 #[tauri::command]
 fn cancel_translation(state: tauri::State<AppState>) {
@@ -1113,6 +1124,10 @@ async fn translate_units(
     state: tauri::State<'_, AppState>,
 ) -> Result<TranslateSummary, String> {
     state.cancel.store(false, Ordering::SeqCst);
+
+    // A repair run of the rows whose translation came back with extra lines must
+    // not re-send the neighbouring lines: that context is what the model echoed.
+    let repair_overflow = is_overflow_repair(&scope);
 
     // API key from the OS keychain (local provider needs none).
     let key: Option<String> = if config.needs_key() {
@@ -1259,16 +1274,21 @@ async fn translate_units(
                 Some(&i) => order[i].ids.push(u.id),
                 None => {
                     // The full box, only when it holds more than this one line.
-                    let neighbors = u
-                        .group
-                        .as_ref()
-                        .and_then(|g| {
-                            box_lines
-                                .get(g)
-                                .filter(|lines| lines.len() > 1)
-                                .map(|lines| lines.join("\n"))
-                        })
-                        .or_else(|| nearby.get(&u.id).cloned());
+                    // A repair run of the overflowed rows sends none: that context
+                    // is exactly what the model echoed back last time.
+                    let neighbors = if repair_overflow {
+                        None
+                    } else {
+                        u.group
+                            .as_ref()
+                            .and_then(|g| {
+                                box_lines
+                                    .get(g)
+                                    .filter(|lines| lines.len() > 1)
+                                    .map(|lines| lines.join("\n"))
+                            })
+                            .or_else(|| nearby.get(&u.id).cloned())
+                    };
                     index.insert((u.source.clone(), code_engine.clone()), order.len());
                     order.push(Group {
                         source: u.source,
@@ -2299,6 +2319,22 @@ mod tests {
         project::db,
     };
     use rusqlite::Connection;
+
+    #[test]
+    fn overflow_repair_runs_drop_the_neighbour_context() {
+        let scope = |filter: Option<db::UnitFilter>| super::TranslateScope {
+            ids: None,
+            filter,
+            overwrite: Some(true),
+        };
+        assert!(super::is_overflow_repair(&scope(Some(db::UnitFilter {
+            line_mismatch: Some(true),
+            ..Default::default()
+        }))));
+        // A plain re-translate keeps the box context that helps a split line.
+        assert!(!super::is_overflow_repair(&scope(Some(db::UnitFilter::default()))));
+        assert!(!super::is_overflow_repair(&scope(None)));
+    }
 
     #[test]
     fn translategemma_uses_only_the_known_speakers_gender() {

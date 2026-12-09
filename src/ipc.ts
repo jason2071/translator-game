@@ -126,6 +126,10 @@ export interface UnitFilter {
    *  cast (screen text, plugin UI, term keys) — the sidebar's "No character"
    *  option. Mutually exclusive with `context`. */
   noContext?: boolean;
+  /** Only translated units whose translation has more lines than the source —
+   *  the model echoing the neighbouring lines sent as context. The sidebar QA
+   *  entry; rows are trimmed by hand in the inspector. */
+  lineMismatch?: boolean;
   untranslatedOnly?: boolean;
   limit?: number;
   offset?: number;

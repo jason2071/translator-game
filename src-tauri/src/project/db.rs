@@ -550,6 +550,10 @@ pub struct UnitFilter {
     /// context outside the cast the sidebar dropdown lists (screen text, plugin
     /// UI, term keys, group/system speakers). The "No character" option.
     pub no_context: Option<bool>,
+    /// Only translated units whose translation has MORE lines than the source —
+    /// the model echoing the neighbouring lines it was shown as context. The
+    /// sidebar's QA entry; the inspector can trim such a row to its first line.
+    pub line_mismatch: Option<bool>,
     pub untranslated_only: Option<bool>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
@@ -619,6 +623,20 @@ fn unit_where(
                 args.push(Box::new(name));
             }
         }
+    }
+    // QA: the model echoed the neighbouring lines it was shown as context, so a
+    // one-line source came back as several lines. Counted, never repaired here —
+    // the user trims the row by hand in the inspector (or re-translates the set).
+    // Outer newlines are ignored: a stray trailing `\n` is not an extra line, and
+    // counting it would keep a row in the filter after it was fixed.
+    if filter.line_mismatch.unwrap_or(false) {
+        sql.push_str(
+            " AND translation IS NOT NULL AND translation <> '' \
+             AND (length(trim(translation, char(10) || char(13))) \
+                  - length(replace(trim(translation, char(10) || char(13)), char(10), ''))) \
+               > (length(trim(source, char(10) || char(13))) \
+                  - length(replace(trim(source, char(10) || char(13)), char(10), '')))",
+        );
     }
     if let Some(q) = &filter.search {
         if !q.is_empty() {
@@ -2078,6 +2096,50 @@ mod tests {
         let mut u = TransUnit::new(file, ptr, UnitKind::Dialogue, source);
         u.status = status;
         u
+    }
+
+    #[test]
+    fn line_mismatch_filter_finds_only_overflowing_translations() {
+        let mut rows = vec![
+            unit("a.json", "0:5", "She pauses.", Status::Untranslated),
+            unit("a.json", "10:5", "She pauses.", Status::Untranslated),
+            unit("a.json", "20:9", "Two\nlines", Status::Untranslated),
+            unit("a.json", "30:5", "She pauses.", Status::Untranslated),
+        ];
+        // One line in, one line out: fine.
+        rows[0].translation = Some("เธอหยุดชะงัก".into());
+        // The model echoed the neighbours: flagged.
+        rows[1].translation = Some("เธอหยุดชะงัก\nเธอหยุดอีกครั้ง\nฉันไม่มีแฟน".into());
+        // Two in, two out: fine.
+        rows[2].translation = Some("สอง\nบรรทัด".into());
+        // A stray trailing newline is not an extra line — otherwise a row that was
+        // just trimmed by hand would stay in the filter for ever.
+        rows[3].translation = Some("เธอหยุดชะงัก\n".into());
+        let conn = mem_db(&rows);
+        let count = |f: UnitFilter| count_units(&conn, &f).unwrap();
+        assert_eq!(
+            count(UnitFilter {
+                line_mismatch: Some(true),
+                ..Default::default()
+            }),
+            1
+        );
+        // Untranslated rows never match, whatever their source looks like.
+        let mut blank = mem_db(&[unit("a.json", "0:5", "She pauses.", Status::Untranslated)]);
+        blank
+            .execute("UPDATE unit SET translation = NULL", [])
+            .unwrap();
+        assert_eq!(
+            count_units(
+                &blank,
+                &UnitFilter {
+                    line_mismatch: Some(true),
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            0
+        );
     }
 
     #[test]
