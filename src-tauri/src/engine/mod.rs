@@ -24,6 +24,7 @@ pub mod luckylive;
 pub mod mvmz;
 mod mvmz_dktools;
 mod mvmz_ui;
+mod plugins_js;
 pub mod protect;
 pub mod rebirth;
 pub mod renpy;

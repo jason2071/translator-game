@@ -88,22 +88,8 @@ pub(super) fn leaves(text: &str) -> Result<Vec<Leaf>> {
     Ok(out)
 }
 
-pub(super) fn config_array(text: &str) -> Result<(usize, usize)> {
-    let assignment = text
-        .find("$plugins")
-        .context("missing $plugins assignment")?;
-    let equals = text[assignment..]
-        .find('=')
-        .context("missing $plugins equals")?
-        + assignment;
-    let start = text[equals + 1..]
-        .find('[')
-        .context("missing $plugins array")?
-        + equals
-        + 1;
-    let end = text.rfind(']').context("unterminated $plugins array")? + 1;
-    serde_json::from_str::<Vec<Value>>(&text[start..end])?;
-    Ok((start, end))
+pub(super) fn config_array(text: &str) -> Result<super::plugins_js::PluginsArray> {
+    super::plugins_js::array(text)
 }
 
 fn direct_parameter(plugin: &str, key: &str) -> bool {
@@ -159,8 +145,8 @@ pub(super) fn extract(base: &Path, out: &mut Vec<TransUnit>) -> Result<()> {
         return Ok(());
     }
     let text = std::fs::read_to_string(&config)?;
-    let (start, end) = config_array(&text)?;
-    let array = &text[start..end];
+    let config = config_array(&text)?;
+    let array = &config.json;
     let plugins: Vec<Value> = serde_json::from_str(array)?;
     let config_leaves = leaves(array)?;
     for (index, plugin) in plugins.iter().enumerate() {
@@ -386,8 +372,8 @@ pub(super) fn inject(file: &str, text: &str, units: &[&TransUnit]) -> Result<Str
         return Ok(text.to_string());
     }
     if file == CONFIG {
-        let (start, end) = config_array(text)?;
-        let mut array = text[start..end].to_string();
+        let config = config_array(text)?;
+        let mut array = config.json;
         for unit in units {
             let pointer: ConfigPointer = serde_json::from_str(
                 unit.pointer
@@ -409,7 +395,7 @@ pub(super) fn inject(file: &str, text: &str, units: &[&TransUnit]) -> Result<Str
             })?;
         }
         serde_json::from_str::<Vec<Value>>(&array)?;
-        return Ok(format!("{}{}{}", &text[..start], array, &text[end..]));
+        return Ok(format!("{}{}{}", &text[..config.start], array, &text[config.end..]));
     }
     let spans = script_spans(file, text);
     let mut replacements = Vec::new();

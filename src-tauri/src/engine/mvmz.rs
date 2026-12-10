@@ -500,18 +500,12 @@ fn install_thin_outline_plugin(
     if in_place {
         crate::engine::font_restore::snapshot_original(root, &plugins_out);
     }
-    // plugins.js is `var $plugins =\n[ {...}, ... ];` — parse the JSON array
+    // plugins.js is `var $plugins =\n[ {...}, ... ];` — parse the array
     // between the first '[' and the last ']', append our entry, and rewrite,
     // preserving the surrounding `var $plugins =` prefix and trailing `;`.
-    let start = text.find('[').context("js/plugins.js: no $plugins array")?;
-    let end = text
-        .rfind(']')
-        .context("js/plugins.js: unterminated $plugins array")?;
-    if end < start {
-        return Err(anyhow!("js/plugins.js: malformed $plugins array"));
-    }
+    let found = super::plugins_js::array(&text)?;
     let mut arr: Vec<Value> =
-        serde_json::from_str(&text[start..=end]).context("parsing the $plugins array")?;
+        serde_json::from_str(&found.json).context("parsing the $plugins array")?;
     arr.push(serde_json::json!({
         "name": PLUGIN_NAME,
         "status": true,
@@ -520,9 +514,9 @@ fn install_thin_outline_plugin(
     }));
     let rebuilt = format!(
         "{}{}{}",
-        &text[..start],
+        &text[..found.start],
         serde_json::to_string(&arr)?,
-        &text[end + 1..]
+        &text[found.end..]
     );
     std::fs::write(&plugins_out, rebuilt).context("writing js/plugins.js")?;
     Ok(Some(
@@ -561,12 +555,7 @@ fn detect_language_system(base: &Path) -> Option<String> {
     let text = std::fs::read_to_string(base.join("js").join("plugins.js")).ok()?;
     // plugins.js is `var $plugins =\n[ {...}, ... ];` — parse the array between
     // the first '[' and the last ']' (same shape as install_thin_outline_plugin).
-    let start = text.find('[')?;
-    let end = text.rfind(']')?;
-    if end < start {
-        return None;
-    }
-    let arr: Vec<Value> = serde_json::from_str(&text[start..=end]).ok()?;
+    let arr: Vec<Value> = super::plugins_js::parse(&text).ok()?;
     for p in &arr {
         if p.get("status").and_then(Value::as_bool) != Some(true) {
             continue; // disabled plugins don't affect the running game
@@ -825,9 +814,7 @@ const GALV_QUEST_UI_PARAMS: &[&str] = &[
 fn active_galv_quest_log(dir: &Path) -> Option<GalvQuestLogConfig> {
     let base = dir.parent().unwrap_or(dir);
     let text = std::fs::read_to_string(base.join("js").join("plugins.js")).ok()?;
-    let start = text.find('[')?;
-    let end = text.rfind(']')?;
-    let plugins: Vec<Value> = serde_json::from_str(&text[start..=end]).ok()?;
+    let plugins: Vec<Value> = super::plugins_js::parse(&text).ok()?;
     let plugin = plugins.iter().find(|plugin| {
         plugin.get("name").and_then(Value::as_str) == Some(GALV_QUEST_PLUGIN)
             && plugin.get("status").and_then(Value::as_bool) == Some(true)
@@ -1015,12 +1002,9 @@ fn inject_galv_quest_plugin_config(file: &str, text: &str, units: &[&TransUnit])
     if units.is_empty() {
         return Ok(text.to_string());
     }
-    let start = text.find('[').context("js/plugins.js: no $plugins array")?;
-    let end = text
-        .rfind(']')
-        .context("js/plugins.js: unterminated $plugins array")?;
+    let found = super::plugins_js::array(text)?;
     let mut plugins: Vec<Value> =
-        serde_json::from_str(&text[start..=end]).context("parsing the $plugins array")?;
+        serde_json::from_str(&found.json).context("parsing the $plugins array")?;
     let plugin = plugins
         .iter_mut()
         .find(|plugin| {
@@ -1083,9 +1067,9 @@ fn inject_galv_quest_plugin_config(file: &str, text: &str, units: &[&TransUnit])
     }
     Ok(format!(
         "{}{}{}",
-        &text[..start],
+        &text[..found.start],
         serde_json::to_string(&plugins)?,
-        &text[end + 1..]
+        &text[found.end..]
     ))
 }
 

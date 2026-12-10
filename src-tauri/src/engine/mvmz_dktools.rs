@@ -27,8 +27,8 @@ fn config(base: &Path) -> Result<Option<Config>> {
         return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    let (start, end) = mvmz_ui::config_array(&text)?;
-    let plugins: Vec<Value> = serde_json::from_str(&text[start..end])?;
+    let config = mvmz_ui::config_array(&text)?;
+    let plugins: Vec<Value> = serde_json::from_str(&config.json)?;
     let Some(plugin) = plugins.iter().find(|plugin| {
         plugin["status"].as_bool() == Some(true)
             && plugin["name"].as_str() == Some("DKTools_Localization")
@@ -196,8 +196,8 @@ fn quest_tags(base: &Path) -> Result<BTreeSet<String>> {
         }
     }
     let text = std::fs::read_to_string(base.join("js/plugins.js"))?;
-    let (start, end) = mvmz_ui::config_array(&text)?;
-    let plugins: Vec<Value> = serde_json::from_str(&text[start..end])?;
+    let config = mvmz_ui::config_array(&text)?;
+    let plugins: Vec<Value> = serde_json::from_str(&config.json)?;
     let mut tags = BTreeSet::new();
     for plugin in plugins
         .iter()
