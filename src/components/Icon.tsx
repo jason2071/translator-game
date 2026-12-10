@@ -25,9 +25,17 @@ export type IconName =
   | "copy"
   | "more"
   | "restore"
-  | "warn";
+  | "warn"
+  | "scissors";
 
 const PATHS: Record<IconName, JSX.Element> = {
+  scissors: (
+    <>
+      <circle cx="6" cy="6" r="2.2" />
+      <circle cx="6" cy="18" r="2.2" />
+      <path d="M7.8 7.6L20 18M7.8 16.4L20 6" />
+    </>
+  ),
   export: (
     <>
       <path d="M12 3v10" />

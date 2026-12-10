@@ -227,6 +227,7 @@ function FilterBar() {
   const loading = useStore((s) => s.loading);
   const running = useTranslation((s) => s.units.phase !== "idle");
   const run = useRun((s) => s.run);
+  const trimLineMismatch = useStore((s) => s.trimLineMismatch);
 
   const [text, setText] = useState(filter.search ?? "");
   const timer = useRef<ReturnType<typeof setTimeout>>();
@@ -305,6 +306,20 @@ function FilterBar() {
     total > 0 &&
     !running;
 
+  // QA shortcut: the model echoed the neighbouring lines it was shown as context,
+  // so rows whose translation has extra lines are usually fine in their first
+  // line. Trim the whole set at once instead of editing (or re-translating) each.
+  async function trimMatches() {
+    const ok = await ask(
+      `Trim ${total.toLocaleString()} line(s) down to their source's line count? ` +
+        `The echoed extra lines are removed; their status stays as it is.`,
+      { title: "Trim the QA lines?", kind: "warning" }
+    );
+    if (!ok) return;
+    await trimLineMismatch();
+  }
+  const canTrim = !!filter.lineMismatch && total > 0 && !running;
+
   return (
     <div className="searchbar">
       <div className="search-input-wrap">
@@ -347,6 +362,16 @@ function FilterBar() {
         {loading && <Icon name="retry" size={13} className="spin" />}
         {total.toLocaleString()} shown
       </span>
+
+      {canTrim && (
+        <button
+          className="ghost retranslate-shown"
+          onClick={() => void trimMatches()}
+          title={`Cut the ${total.toLocaleString()} line(s) whose translation has extra lines down to their source's line count`}
+        >
+          <Icon name="scissors" size={14} />Trim extra lines
+        </button>
+      )}
 
       {canRetranslate && (
         <button

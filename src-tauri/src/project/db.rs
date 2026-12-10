@@ -573,6 +573,15 @@ fn row_to_unit(r: &rusqlite::Row) -> rusqlite::Result<TransUnit> {
     })
 }
 
+/// "The translation carries more lines than its source", ignoring outer
+/// newlines. Shared by the QA filter and the bulk trim so both always select the
+/// same rows. SQLite counts line feeds, hence the two `length - replace` pairs.
+const LINE_MISMATCH_SQL: &str = "translation IS NOT NULL AND translation <> '' \
+     AND (length(trim(translation, char(10) || char(13))) \
+          - length(replace(trim(translation, char(10) || char(13)), char(10), ''))) \
+       > (length(trim(source, char(10) || char(13))) \
+          - length(replace(trim(source, char(10) || char(13)), char(10), '')))";
+
 /// Build the shared `WHERE …` clause + bound args for the unit-grid filters.
 /// Reused by `list_units` and `count_units` so they always agree. Needs the
 /// connection only for the "no character" option, which compares against the
@@ -625,18 +634,13 @@ fn unit_where(
         }
     }
     // QA: the model echoed the neighbouring lines it was shown as context, so a
-    // one-line source came back as several lines. Counted, never repaired here —
-    // the user trims the row by hand in the inspector (or re-translates the set).
+    // one-line source came back as several lines. The set can be re-translated, or
+    // bulk-trimmed to its first line by `trim_line_mismatch` (the grid's button).
     // Outer newlines are ignored: a stray trailing `\n` is not an extra line, and
     // counting it would keep a row in the filter after it was fixed.
     if filter.line_mismatch.unwrap_or(false) {
-        sql.push_str(
-            " AND translation IS NOT NULL AND translation <> '' \
-             AND (length(trim(translation, char(10) || char(13))) \
-                  - length(replace(trim(translation, char(10) || char(13)), char(10), ''))) \
-               > (length(trim(source, char(10) || char(13))) \
-                  - length(replace(trim(source, char(10) || char(13)), char(10), '')))",
-        );
+        sql.push_str(" AND ");
+        sql.push_str(LINE_MISMATCH_SQL);
     }
     if let Some(q) = &filter.search {
         if !q.is_empty() {
@@ -741,6 +745,68 @@ pub fn copy_source_to_translation(conn: &Connection, filter: &UnitFilter) -> Res
     );
     let params: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
     Ok(conn.execute(&sql, params.as_slice())?)
+}
+
+/// Cut every QA line-mismatch row down to the number of lines its source has —
+/// the model echoed the neighbouring lines it was shown as context. A one-line
+/// source (a name box, a short line) therefore keeps its first line; a source that
+/// is itself two or three lines keeps that many. Status is kept (this is a
+/// mechanical repair of an already accepted translation). Rows whose kept text
+/// would be empty are left untouched. One transaction, so a few thousand rows are
+/// cheap. Returns the rows changed.
+pub fn trim_line_mismatch(conn: &mut Connection) -> Result<usize> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, source, translation FROM unit WHERE {LINE_MISMATCH_SQL}"
+    ))?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    let tx = conn.transaction()?;
+    let mut changed = 0;
+    for (id, source, translation) in rows {
+        let want = source_lines(&source);
+        if want == 0 {
+            continue;
+        }
+        let kept = keep_lines(&translation, want);
+        if kept.is_empty() || kept == translation {
+            continue;
+        }
+        changed += tx.execute(
+            "UPDATE unit SET translation = ?1 WHERE id = ?2",
+            params![kept, id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// How many lines a string has, ignoring outer newlines — the same rule the QA
+/// filter counts with.
+fn source_lines(text: &str) -> usize {
+    let body = text.trim_matches(|c| c == '\n' || c == '\r');
+    if body.is_empty() {
+        0
+    } else {
+        body.split('\n').count()
+    }
+}
+
+/// The first `want` lines of `text`, with a CRLF's `\r` stripped.
+fn keep_lines(text: &str, want: usize) -> String {
+    let body = text.trim_matches(|c| c == '\n' || c == '\r');
+    body.split('\n')
+        .take(want)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Load specific units by id (used to translate a selection).
@@ -2132,6 +2198,59 @@ mod tests {
         assert_eq!(
             count_units(
                 &blank,
+                &UnitFilter {
+                    line_mismatch: Some(true),
+                    ..Default::default()
+                }
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn trim_line_mismatch_keeps_the_source_line_count_and_status() {
+        let mut rows = vec![
+            unit("a.json", "0:5", "She pauses.", Status::Reviewed),
+            unit("a.json", "10:5", "She pauses.", Status::Translated),
+            unit("a.json", "20:5", "She pauses.", Status::Locked),
+            unit("a.json", "30:9", "Two\nlines", Status::Reviewed),
+            unit("a.json", "40:5", "She pauses.", Status::Reviewed),
+        ];
+        // CRLF overflow: cut to the first line, status stays Reviewed.
+        rows[0].translation = Some("เธอหยุดชะงัก\r\nเธอหยุดอีกครั้ง".into());
+        // Blank lines around the overflow don't change which line is first.
+        rows[1].translation = Some("\nเธอหยุดชะงัก\nเธอหยุดอีกครั้ง\n".into());
+        // Locked rows are part of the set too.
+        rows[2].translation = Some("เธอหยุดชะงัก\nมากเกิน".into());
+        // Multi-line source, but the translation still has one line too many.
+        rows[3].translation = Some("สอง\nบรรทัด\nเกิน".into());
+        // Already a single line: untouched.
+        rows[4].translation = Some("เธอหยุดชะงัก".into());
+
+        let mut conn = mem_db(&rows);
+        assert_eq!(trim_line_mismatch(&mut conn).unwrap(), 4);
+        let read = |id: i64, column: &str| {
+            conn.query_row(
+                &format!("SELECT {column} FROM unit WHERE id = ?1"),
+                [id],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(read(1, "translation"), "เธอหยุดชะงัก");
+        assert_eq!(read(2, "translation"), "เธอหยุดชะงัก");
+        assert_eq!(read(3, "translation"), "เธอหยุดชะงัก");
+        // A two-line source keeps both of its lines, dropping only the echo.
+        assert_eq!(read(4, "translation"), "สอง\nบรรทัด");
+        assert_eq!(read(5, "translation"), "เธอหยุดชะงัก");
+        assert_eq!(read(1, "status"), "Reviewed");
+        assert_eq!(read(2, "status"), "Translated");
+        assert_eq!(read(3, "status"), "Locked");
+        // Nothing is left in the QA set.
+        assert_eq!(
+            count_units(
+                &conn,
                 &UnitFilter {
                     line_mismatch: Some(true),
                     ..Default::default()

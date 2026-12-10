@@ -307,6 +307,9 @@ export const api = {
   // (status → Draft); returns how many rows changed.
   copySourceToTranslation: (filter: UnitFilter) =>
     invoke<number>("copy_source_to_translation", { filter }),
+  // QA repair: cut every line-mismatch translation down to its source's line
+  // count (status unchanged); returns how many rows changed.
+  trimLineMismatch: () => invoke<number>("trim_line_mismatch"),
 
   updateUnit: (id: number, translation: string | null, status: Status) =>
     invoke<void>("update_unit", { id, translation, status }),

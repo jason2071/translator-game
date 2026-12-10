@@ -57,6 +57,9 @@ interface AppStore {
   /** Bulk-fill the current filter's Untranslated/Failed units with their source
    *  text (status → Draft); reloads the window. Returns rows changed. */
   fillSourceForFilter: () => Promise<number>;
+  /** QA repair: cut every line-mismatch row down to its source's line count
+   *  (status unchanged); reloads the window. Returns rows changed. */
+  trimLineMismatch: () => Promise<number>;
   setStatus: (id: number, status: Status) => Promise<void>;
   applyUnitUpdates: (updates: UnitUpdate[]) => void;
 }
@@ -288,6 +291,15 @@ export const useStore = create<AppStore>((set, get) => ({
 
   fillSourceForFilter: async () => {
     const n = await api.copySourceToTranslation(get().filter);
+    if (n > 0) {
+      await get().reloadUnits();
+      await get().refreshStats();
+    }
+    return n;
+  },
+
+  trimLineMismatch: async () => {
+    const n = await api.trimLineMismatch();
     if (n > 0) {
       await get().reloadUnits();
       await get().refreshStats();

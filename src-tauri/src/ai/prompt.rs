@@ -59,6 +59,8 @@ pub(super) fn build_messages_with_format(req: &BatchReq, format: &str) -> (Strin
     }
     sys.push_str(
         " - Preserve line breaks. Do not add commentary or quotes around text.\n\
+         - `t` must have the same number of lines as the input item. Never merge \
+         `box` or another item into it — each `i` gets its own line only.\n\
          - Translate only the `t` field; echo back each item's original `i`.\n\
          - `ctx` (speaker/where it appears) and `box` (the full message this line \
          is part of) are context ONLY — read them for accuracy, never translate \

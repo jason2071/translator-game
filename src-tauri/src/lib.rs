@@ -253,6 +253,15 @@ fn copy_source_to_translation(
     })
 }
 
+/// QA repair: cut every line-mismatch translation down to its first line (the
+/// model echoed neighbouring lines). Status is kept. Returns rows changed.
+#[tauri::command]
+fn trim_line_mismatch(state: tauri::State<AppState>) -> Result<usize, String> {
+    with_project_mut(&state, |p| {
+        project::db::trim_line_mismatch(&mut p.conn)
+    })
+}
+
 #[tauri::command]
 fn update_unit(
     id: i64,
@@ -1026,6 +1035,58 @@ fn is_overflow_repair(scope: &TranslateScope) -> bool {
         .unwrap_or(false)
 }
 
+/// The `box` context only helps a line that is a sentence fragment continued on
+/// the next box line ("I can't believe you" / "did that."). A whole short line —
+/// a character name, a sound effect, a complete sentence — does not need it, and
+/// a small model handed the whole box translates the neighbours into this line
+/// (the QA line-mismatch rows: a name box pairing `Aoi` with the next sentence).
+/// Length is counted in letters, not words, so CJK sources (no spaces) and names
+/// are judged the same way.
+fn needs_box_context(source: &str) -> bool {
+    let body = source.trim();
+    if body.contains('\n') {
+        return false;
+    }
+    if body.chars().filter(|c| c.is_alphanumeric()).count() < 12 {
+        return false;
+    }
+    let last = body
+        .trim_end_matches(['"', '\'', '”', '’', ')', '）', '」', '』'])
+        .trim_end();
+    !last.ends_with(['.', '!', '?', '…', '。', '！', '？', ':', '：', ';', '；'])
+}
+
+/// RPG Maker draws every `\n` as a new line and never word-wraps, so a
+/// translation with more lines than its source has swallowed the box context.
+/// Keep the lines the source has and drop the rest. Other engines keep their
+/// line breaks: there a writer may break a line for layout on purpose.
+fn cap_translation_lines(engine: &str, source: &str, translation: String) -> String {
+    if engine != "rpgmaker-mvmz" && engine != "rpgmaker-hendrix" {
+        return translation;
+    }
+    let want = line_count(source);
+    if want == 0 || line_count(&translation) <= want {
+        return translation;
+    }
+    let body = translation.trim_matches(|c| c == '\n' || c == '\r');
+    let kept: Vec<&str> = body
+        .split('\n')
+        .take(want)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .collect();
+    kept.join("\n")
+}
+
+/// Lines as the QA filter counts them: outer newlines ignored.
+fn line_count(text: &str) -> usize {
+    let body = text.trim_matches(|c| c == '\n' || c == '\r');
+    if body.is_empty() {
+        0
+    } else {
+        body.split('\n').count()
+    }
+}
+
 /// Cancel an in-flight translation run.
 #[tauri::command]
 fn cancel_translation(state: tauri::State<AppState>) {
@@ -1279,15 +1340,19 @@ async fn translate_units(
                     let neighbors = if repair_overflow {
                         None
                     } else {
-                        u.group
-                            .as_ref()
-                            .and_then(|g| {
-                                box_lines
-                                    .get(g)
-                                    .filter(|lines| lines.len() > 1)
-                                    .map(|lines| lines.join("\n"))
-                            })
-                            .or_else(|| nearby.get(&u.id).cloned())
+                        let box_text = if needs_box_context(&u.source) {
+                            u.group
+                                .as_ref()
+                                .and_then(|g| {
+                                    box_lines
+                                        .get(g)
+                                        .filter(|lines| lines.len() > 1)
+                                        .map(|lines| lines.join("\n"))
+                                })
+                        } else {
+                            None
+                        };
+                        box_text.or_else(|| nearby.get(&u.id).cloned())
                     };
                     index.insert((u.source.clone(), code_engine.clone()), order.len());
                     order.push(Group {
@@ -1756,6 +1821,7 @@ async fn translate_units(
                             None => Ok(t),
                         };
                         if let Ok(t) = restored {
+                            let t = cap_translation_lines(&g.code_engine, &g.source, t);
                             writes.push((g.ids.clone(), g.source.clone(), t));
                             continue;
                         }
@@ -2267,6 +2333,7 @@ pub fn run() {
             list_units,
             count_units,
             copy_source_to_translation,
+            trim_line_mismatch,
             update_unit,
             get_stats,
             list_files,
@@ -2334,6 +2401,43 @@ mod tests {
         // A plain re-translate keeps the box context that helps a split line.
         assert!(!super::is_overflow_repair(&scope(Some(db::UnitFilter::default()))));
         assert!(!super::is_overflow_repair(&scope(None)));
+    }
+
+    #[test]
+    fn box_context_only_goes_to_split_sentence_fragments() {
+        // Whole short lines: a name, a sound effect, a finished sentence.
+        for source in [
+            "\\c[2]Aoi\\c[0]",
+            "*Beep*",
+            "Thank you!",
+            "...Yeah, I'll never do it again...",
+            "Two\nlines",
+        ] {
+            assert!(!super::needs_box_context(source), "{source}");
+        }
+        // Fragments that clearly continue on the next box line.
+        for source in [
+            "I can't believe you",
+            "เธอคงไม่เป็นอะไรใช่ไหม",
+            "That's why I told you the other day",
+        ] {
+            assert!(super::needs_box_context(source), "{source}");
+        }
+    }
+
+    #[test]
+    fn line_cap_drops_echoed_lines_only_for_rpgmaker() {
+        let cap = super::cap_translation_lines;
+        // A one-line name that swallowed the next dialogue line.
+        assert_eq!(cap("rpgmaker-mvmz", "\\c[2]Aoi\\c[0]", "อาโออิ\nหื๊อ...".into()), "อาโออิ");
+        // A two-line source keeps two lines, dropping the third.
+        assert_eq!(cap("rpgmaker-mvmz", "a\nb", "A\nB\nC".into()), "A\nB");
+        // Within the source's line count: untouched.
+        assert_eq!(cap("rpgmaker-mvmz", "a", "A".into()), "A");
+        // CRLF echo leaves no stray \r.
+        assert_eq!(cap("rpgmaker-mvmz", "a", "A\r\nB".into()), "A");
+        // Other engines may break lines for layout on purpose.
+        assert_eq!(cap("renpy", "a", "A\nB".into()), "A\nB");
     }
 
     #[test]
