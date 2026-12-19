@@ -617,6 +617,24 @@ pub fn export_with_renpy_font_scale(
             }
         }
     }
+    // A packed Godot export rewrites a `.pck`; tell the player how to see it.
+    if eng.id() == "godot" {
+        let packs: BTreeSet<&str> = export_units
+            .iter()
+            .filter(|u| u.status.is_applied() && u.pointer.starts_with("pck:"))
+            .map(|u| u.file.as_str())
+            .collect();
+        if !packs.is_empty() {
+            let msg = format!(
+                "Wrote translations into {}. Select English in the game to see them.",
+                packs.into_iter().collect::<Vec<_>>().join(", ")
+            );
+            note = Some(match note {
+                Some(existing) => format!("{existing} {msg}"),
+                None => msg,
+            });
+        }
+    }
     if !stale_units.is_empty() {
         let stale_note = format!(
             "Skipped {} stale extracted row(s); their valid source rows were exported.",
@@ -828,6 +846,7 @@ fn pristine_rescan_root(project: &Project) -> Result<Option<PathBuf>> {
         "gamecreator" => gamecreator_pristine_rescan_root(project),
         "luckylive" => luckylive_pristine_rescan_root(project),
         "tyrano" => packed_tyrano_pristine_rescan_root(project),
+        "godot" => godot_packed_pristine_rescan_root(project),
         "rebirth" => rebirth_pristine_rescan_root(project),
         _ => Ok(None),
     }
@@ -851,6 +870,31 @@ fn packed_tyrano_pristine_rescan_root(project: &Project) -> Result<Option<PathBu
         return Ok(None);
     }
     Ok(Some(pristine_read_root(project, &[file])?))
+}
+
+/// A packed Godot export keeps its catalogs inside the root `.pck`. After an
+/// in-place export the live pack holds translated bytes; re-scanning must read
+/// the pristine pack snapshot instead. The mirror only needs the pack files,
+/// since loose Godot detection needs `.po`/`.csv` inside the pack while the
+/// packed detector accepts a lone `*.pck`.
+fn godot_packed_pristine_rescan_root(project: &Project) -> Result<Option<PathBuf>> {
+    if project.engine_id != "godot" {
+        return Ok(None);
+    }
+    let files = crate::engine::godot::packed_pack_files(&project.root);
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let source_dir = rpgtl_dir(&project.root).join("source");
+    let backup_dirs = earliest_backup_dirs(&rpgtl_dir(&project.root).join("backups"));
+    let has_pristine = files.iter().any(|file| {
+        source_dir.join(file).is_file()
+            || backup_dirs.iter().any(|dir| dir.join(file).is_file())
+    });
+    if !has_pristine {
+        return Ok(None);
+    }
+    Ok(Some(pristine_read_root(project, &files)?))
 }
 
 /// Make a temporary MV/MZ game root for re-extraction. Its normal data files are

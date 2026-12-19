@@ -1175,8 +1175,11 @@ pub fn migrate_character_contexts(conn: &mut Connection, units: &[TransUnit]) ->
             continue;
         };
         let old: Option<String> = lookup
-            .query_row(params![unit.file, unit.pointer], |r| r.get(0))
-            .optional()?;
+            .query_row(params![unit.file, unit.pointer], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten();
         let Some(old) = old.filter(|name| !name.trim().is_empty() && name != new) else {
             continue;
         };

@@ -18,6 +18,7 @@ pub mod encoding;
 pub mod forger_acod;
 pub mod gamecreator;
 pub mod godot;
+mod godot_pck;
 pub mod hendrix;
 pub mod kirikiri;
 pub mod luckylive;

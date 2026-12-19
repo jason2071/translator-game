@@ -25,7 +25,7 @@ and are much riskier.
 | **KiriKiri** (KAG) | `*.ks` (same KAG tags, Shift-JIS/UTF-16) | text | ✅ Supported |
 | **RPGM** (VX Ace/VX/XP) | `Data/*.rvdata2` = Ruby Marshal | binary | 🔴 Hard |
 | **RPGM** (2000/2003) | `*.lmu` / `RPG_RT.ldb` (liblcf) | binary | 🔴 Hard |
-| **Godot** | `.po` / `.csv` → `.translation`; `.tscn` scenes | text (mostly) | 🟢 Easy (if `.po`/`.csv`) |
+| **Godot** | `.po` / `.csv` → `.translation`; `.tscn` scenes; loose project or exported `.pck` v4 (`i18n/translations.csv`) | text (mostly) | 🟢 Easy (if `.po`/`.csv`; exported PCK unencrypted v4 supported) |
 | **HTML** | `.html` / `.js` (Twine/SugarCube, custom) | text | 🟡 Medium |
 | **QSP** | `.qsps` source → `.qsp` compiled | text (source) | 🟡 Medium |
 | **TADS** | `.t` source → `.gam` / `.t3` compiled | text (source) | 🟡 Medium |
@@ -68,6 +68,24 @@ and are much riskier.
   choices, and `[chara_new jname=]` names; skips comments/labels/`@`-commands and
   `[iscript]`/`[html]` blocks; protects `[tags]`. UTF-8 only.
   `src-tauri/src/engine/tyrano.rs`, `src-tauri/src/engine/asar.rs`.
+- **Godot** — loose source projects (`project.godot` + `.po`/`.csv`) and exported
+  **PCK v4** games (unencrypted, relative file base). Catalogs live as plain UTF-8
+  CSV/PO inside the main `.pck`; the engine extracts the preferred source locale
+  column (`en` > `ja` > `zh`, else column 1), splices translations by byte span
+  inside that cell, and on export rewrites only the changed catalog entry: the
+  original pack bytes/directory layout are preserved, the replacement is appended
+  4-byte aligned, and that entry's offset/size/MD5 are patched in place (identity
+  export leaves the pack byte-for-byte unchanged). Detection requires a root-level
+  `*.pck` containing `project.binary` plus a `.po`/`.csv` catalog; encrypted packs,
+  other PCK versions, and embedded-in-exe packs are rejected. `mask_godot` protects
+  BBCode/brace/printf/backslash placeholders. Exported PCK translations overwrite
+  the English CSV column (pick English in-game to see Thai); Thai relies on the
+  OS font fallback because the bundled Noto fonts have no Thai glyphs. Packed games
+  also attribute spoken lines to speakers by parsing `.dlg` speaker prefixes and
+  `data/messenger/*.json` (explicit `[speaker, text]` pairs, `player`/`replies`,
+  and per-file owners), resolving tokens through `data/names.json` and the source
+  locale's name column (`h4` → `Reiko`); narration/UI stay without a speaker.
+  `src-tauri/src/engine/godot.rs`, `src-tauri/src/engine/godot_pck.rs`.
 - **Lucky Live** — custom Electron/web game whose story content is stored as loose
   `resources/gioco/content/girls/*/girl.json` files (the Electron `app.asar` is
   only the shell). Extracts character profile text, scene dialogue, chat and
